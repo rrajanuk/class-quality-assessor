@@ -2,18 +2,20 @@
 from src.rubric import SOFT, apply_judgements, score
 
 
-def _features(backdrop: float = 0.5) -> dict:
+def _features(backdrop: float = 0.5, frames: int = 100) -> dict:
     hit = lambda s, phrase: {"t": "00:00:10", "s": s, "phrase": phrase}
     return {
         "meta": {"duration_s": 3000},
-        "visual": {"frames": 100, "tutor_frame_share": backdrop, "tutor_gap_longest_s": 100, "tutor_face_share": 0.9,
+        "visual": {"frames": frames, "first_frame": "00:01:10", "tutor_gap_from": "00:20:10", "other_background_at": "00:01:30", "tutor_frame_share": backdrop, "tutor_gap_longest_s": 100, "tutor_face_share": 0.9,
                    "tutor_face_luma_median": 110, "face_share": 0.9, "face_luma_median": 110},
         "audio": {"snr_db": 40, "speech_share": 0.7},
-        "transcript": {"opening_s": 120, "questions_per_min": 1.6, "name_calls_capitalised": 40, "praise_per_10min": 11,
+        "transcript": {"first_speech": "00:00:05", "opening_s": 120, "questions_per_min": 1.6, "name_calls_capitalised": 40, "praise_per_10min": 11,
                        "words_per_min": 95,
                        "evidence": {"greeting": [hit(5, "hello")], "rapport": [hit(20, "how are you"), hit(40, "how was")],
                                     "wrapup": [hit(2950, "bye")], "homework": [hit(2900, "homework")]}},
-        "children": {"talk_share": 0.2, "distinct_speakers": 1, "child_turns": 150, "reliability": "estimate"},
+        "children": {"evidence": {"first_t": "00:00:30", "longest_turn_t": "00:10:00", "longest_turn_s": 9,
+                                  "quiet_s": 200, "quiet_from": "00:30:00", "quiet_to": "00:33:20"},
+                     "talk_share": 0.2, "distinct_speakers": 1, "child_turns": 150, "reliability": "estimate"},
     }
 
 
@@ -32,9 +34,10 @@ def test_low_judgements_lower_the_grade_without_a_gate():
     after = apply_judgements(before, LOW)
     assert after["grade"] == "Poor" and all(g["passed"] for g in after["gates"])
     assert before["grade"] != "Poor"  # the input is not changed
-    assert after["meta"]["judged_by_llm"] == list(SOFT)
+    assert after["meta"]["judged_by_ai"] == list(SOFT)
     crit = {c["name"]: c for c in after["tutor"]["criteria"]}
-    assert crit["New joiners introduced"]["weight"] == 1.0 and crit["Tone and energy"]["source"] == "llm"
+    assert crit["New joiners introduced"]["weight"] == 1.0 and crit["Tone and energy"]["source"] == "ai"
+    assert crit["Homework given"]["source"] == "rules" and crit["Conclusion"]["source"] == "ai"
     assert crit["Tone and energy"]["evidence"] == [{"t": "00:01:00", "note": "example"}]
 
 
@@ -43,4 +46,25 @@ def test_gates_still_cap_and_bad_input_is_ignored():
     assert apply_judgements(score(_features(backdrop=0.0)), high)["grade"] == "Poor"
     r = score(_features())
     odd = apply_judgements(r, {"intro_rapport": {"score": "five"}, "other": {"score": 0}, "conclusion": None})
-    assert odd["grade"] == r["grade"] and odd["meta"]["judged_by_llm"] == []
+    assert odd["grade"] == r["grade"] and odd["meta"]["judged_by_ai"] == []
+
+
+def _stamps(r: dict) -> list[str]:
+    crits = r["tutor"]["criteria"] + r["children"]["criteria"]
+    return ([e["t"] for c in crits for e in c["evidence"]] + [p["t"] for p in r["coaching_points"]]
+            + [g["t"] for g in r["gates"]])
+
+
+def test_rules_only_evidence_has_real_timestamps():
+    for r in (score(_features()), score(_features(backdrop=0.0))):
+        assert r["coaching_points"] and "00:00:00" not in _stamps(r)
+    assert score(_features(backdrop=0.0))["coaching_points"][0]["t"] == "00:01:30"
+
+
+def test_short_clip_gates_are_not_judged_and_do_not_cap():
+    r = score(_features(backdrop=0.0, frames=5))
+    visual = r["gates"][:3]
+    assert all(g["status"] == "not_judged" and g["passed"] and "Not enough video" in g["evidence"] for g in visual)
+    assert r["gates"][3]["status"] == "pass"
+    assert r["meta"]["gate_cap"] == "Excellent" and r["grade"] == r["meta"]["grade_before_gates"]
+    assert "not enough video to judge" in r["summary"]

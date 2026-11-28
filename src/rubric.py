@@ -31,6 +31,7 @@ LIGHT_CAP = "Average"
 AUDIO_MIN_SNR_DB = 20.0
 AUDIO_MIN_SPEECH_SHARE = 0.15
 AUDIO_CAP = "Average"
+MIN_GATE_FRAMES = 12           # fewer frames than this after the first minute: visual gates are not judged
 
 # Which criteria count towards the grade. On the ten graded samples only some of
 # the rule-based scores moved with the reviewers' grades (docs/findings.md); the
@@ -42,7 +43,7 @@ NOT_COUNTED = "Shown for information; not counted towards the grade"
 
 # The four soft criteria an AI review may re-judge: judgement key -> criterion name.
 SOFT = {"intro_rapport": "Introduction and rapport", "new_joiner_welcome": "New joiners introduced",
-        "energy_warmth": "Tone and energy", "conclusion": "Conclusion and homework"}
+        "energy_warmth": "Tone and energy", "conclusion": "Conclusion"}
 
 
 def _steps(value: float | None, cuts: list[float]) -> int:
@@ -54,13 +55,18 @@ def _steps(value: float | None, cuts: list[float]) -> int:
 
 def _crit(name: str, score: int, evidence: list[dict], weight: float = W_COUNTED) -> dict:
     if not weight:
-        evidence = evidence[:3] + [_ev(evidence[0]["t"] if evidence else "00:00:00", NOT_COUNTED)]
+        evidence = evidence[:3] + [_ev(evidence[-1]["t"], NOT_COUNTED)]
     return {"name": name, "score": int(max(0, min(5, score))), "max": 5, "weight": weight,
             "source": "rules", "evidence": evidence[:4]}
 
 
 def _ev(t: str, note: str) -> dict:
     return {"t": t, "note": note}
+
+
+def _class_start(f: dict) -> str:
+    """Timestamp of the first words: where evidence about the whole class points."""
+    return f.get("transcript", {}).get("first_speech") or "00:00:00"
 
 
 def _hits(ev: dict, key: str, lo: float = 0, hi: float = 1e9) -> list[dict]:
@@ -70,47 +76,63 @@ def _hits(ev: dict, key: str, lo: float = 0, hi: float = 1e9) -> list[dict]:
 # ---------------------------------------------------------------- gates
 
 def _gates(f: dict) -> tuple[list[dict], str]:
+    """Four gates. status is "pass", "fail" or "not_judged"; only "fail" lowers the cap.
+
+    `passed` stays a plain bool for callers that count it and is True unless the
+    gate failed, so read `status` to tell a pass from a gate that was not judged.
+    `t` is a moment to look at.
+    """
     v, a = f.get("visual", {}), f.get("audio", {})
     cap = "Excellent"
     gates = []
 
-    def gate(name: str, passed: bool, evidence: str, fail_cap: str) -> None:
+    def gate(name: str, passed: bool | None, evidence: str, fail_cap: str, t: str | None) -> None:
         nonlocal cap
-        gates.append({"name": name, "passed": bool(passed), "evidence": evidence})
-        if not passed and GRADES.index(fail_cap) < GRADES.index(cap):
+        status = "not_judged" if passed is None else "pass" if passed else "fail"
+        gates.append({"name": name, "passed": passed is not False, "status": status, "evidence": evidence,
+                      "t": t or v.get("first_frame") or "00:00:00"})
+        if passed is False and GRADES.index(fail_cap) < GRADES.index(cap):
             cap = fail_cap
 
     n, share = v.get("frames", 0), v.get("tutor_frame_share") or 0.0
     has_backdrop = share >= BACKDROP_MIN_SHARE
-    gate("Branded background present", has_backdrop,
-         f"The dark 8x8 backdrop was recognised in {share:.0%} of {n} sampled frames"
-         + ("" if has_backdrop else "; the speaker views show other backgrounds"), BACKDROP_CAP)
-
-    if has_backdrop:
+    if n < MIN_GATE_FRAMES:
+        for name in ("Branded background present", "Tutor camera on throughout", "Face visible and well lit"):
+            gate(name, None, f"Not enough video to judge: only {n} frames could be checked after the first minute",
+                 "Excellent", None)
+    elif has_backdrop:
+        gate("Branded background present", True,
+             f"The dark 8x8 backdrop was recognised in {share:.0%} of {n} sampled frames", BACKDROP_CAP,
+             v.get("first_tutor_frame"))
         gap = v.get("tutor_gap_longest_s", 0)
         gate("Tutor camera on throughout", gap < CAMERA_MAX_GAP_S,
              f"Tutor on screen in {share:.0%} of sampled frames; longest stretch without the tutor on screen "
-             f"{v.get('tutor_gap_from')} to {v.get('tutor_gap_to')} ({gap // 60} min)", CAMERA_CAP)
+             f"{v.get('tutor_gap_from')} to {v.get('tutor_gap_to')} ({gap // 60} min)", CAMERA_CAP, v.get("tutor_gap_from"))
         seen, luma = v.get("tutor_face_share") or 0.0, v.get("tutor_face_luma_median")
         note = f"A face was found in {seen:.0%} of the frames showing the tutor's backdrop"
         if luma is not None:
             note += f"; face brightness {luma:.0f}/255 (median), dim in {v.get('tutor_face_dim_share') or 0:.0%} of them"
-        gate("Face visible and well lit", seen >= FACE_MIN_SHARE and (luma or 0) >= LIGHT_MIN_FACE_LUMA, note, LIGHT_CAP)
+        gate("Face visible and well lit", seen >= FACE_MIN_SHARE and (luma or 0) >= LIGHT_MIN_FACE_LUMA, note, LIGHT_CAP,
+             (v.get("tutor_no_face_at") if seen < FACE_MIN_SHARE else v.get("tutor_dim_face_at")) or v.get("first_tutor_frame"))
     else:
+        gate("Branded background present", False,
+             f"The dark 8x8 backdrop was recognised in {share:.0%} of {n} sampled frames; the speaker views show "
+             "other backgrounds", BACKDROP_CAP, v.get("other_background_at"))
         # Without the backdrop the tutor cannot be told from the children on screen,
         # so these two fall back to any face in the speaker view and say so.
         seen, luma = v.get("face_share") or 0.0, v.get("face_luma_median")
         gate("Tutor camera on throughout", seen >= CAMERA_MIN_FACE_SHARE,
              f"No backdrop to recognise the tutor by; a face (tutor or child) was found in {seen:.0%} of sampled frames",
-             CAMERA_CAP)
+             CAMERA_CAP, v.get("other_background_at"))
         gate("Face visible and well lit", (luma or 0) >= LIGHT_MIN_FACE_LUMA,
              "No backdrop to recognise the tutor by; " + (f"median brightness of any face {luma:.0f}/255"
-                                                          if luma is not None else "no face could be measured"), LIGHT_CAP)
+                                                          if luma is not None else "no face could be measured"),
+             LIGHT_CAP, v.get("other_background_at"))
 
     snr, speech = a.get("snr_db", 0.0), a.get("speech_share", 0.0)
     gate("Audio and video clear", snr >= AUDIO_MIN_SNR_DB and speech >= AUDIO_MIN_SPEECH_SHARE,
          f"Speech {snr:.0f} dB above background; speech in {speech:.0%} of the recording; "
-         f"{a.get('long_silences', 0)} silences over 10 s", AUDIO_CAP)
+         f"{a.get('long_silences', 0)} silences over 10 s", AUDIO_CAP, a.get("longest_silence_from"))
     return gates, cap
 
 
@@ -120,6 +142,7 @@ def _tutor(f: dict) -> list[dict]:
     t, a = f.get("transcript", {}), f.get("audio", {})
     ev = t.get("evidence", {})
     dur = f.get("meta", {}).get("duration_s", 0)
+    t0 = _class_start(f)
     first = ev.get("greeting", [{}])[0].get("s", 0) if ev.get("greeting") else 0
     start = min([h["s"] for k in ("greeting", "rapport", "question") for h in ev.get(k, [])[:1]] or [0])
     out = []
@@ -131,7 +154,7 @@ def _tutor(f: dict) -> list[dict]:
     s = 1 + bool(greet) + min(2, len(rapport)) + (opening >= 90)
     e = [_ev(h["t"], f"Greeting (\"{h['phrase']}\")") for h in greet[:1]]
     e += [_ev(h["t"], f"Rapport question (\"{h['phrase']}\")") for h in rapport[:2]]
-    e.append(_ev(t.get("teach_start", "00:00:00"), f"Teaching began {opening} s after the first words"
+    e.append(_ev(t.get("teach_start", t0), f"Teaching began {opening} s after the first words"
                  + ("" if rapport else ", with no personal check-in before it")))
     out.append(_crit("Introduction and rapport", s, e))
 
@@ -139,7 +162,7 @@ def _tutor(f: dict) -> list[dict]:
     # time, so the rules leave this neutral and uncounted; an AI review can judge it.
     nj = ev.get("new_joiner", [])
     e = [_ev(h["t"], f"New joiner or self-introduction mentioned (\"{h['phrase']}\")") for h in nj[:2]]
-    e.append(_ev(nj[0]["t"] if nj else hms(first), "Whether a new joiner was given time cannot be told from wording alone"
+    e.append(_ev(nj[0]["t"] if nj else t0, "Whether a new joiner was given time cannot be told from wording alone"
                  if nj else "No new joiner was mentioned"))
     out.append(_crit("New joiners introduced", 3, e, weight=0))
 
@@ -148,9 +171,9 @@ def _tutor(f: dict) -> list[dict]:
     names, calls = t.get("names_capitalised", 0), t.get("name_calls_capitalised", 0)
     s = round((_steps(qpm, [0.5, 1.0, 1.5, 2.2]) + _steps(calls / max(1, dur / 600), [1, 3, 6, 10])) / 2 + 0.01)
     q = ev.get("question", [])
-    e = [_ev(q[len(q) // 2]["t"] if q else "00:00:00",
+    e = [_ev(q[len(q) // 2]["t"] if q else t0,
              f"{t.get('questions', 0)} questions asked, {qpm:.1f} per minute"),
-         _ev(q[0]["t"] if q else "00:00:00",
+         _ev(q[0]["t"] if q else t0,
              f"About {names} different names used {calls} times in all")]
     out.append(_crit("Questions by name, everyone included", s, e))
 
@@ -160,29 +183,33 @@ def _tutor(f: dict) -> list[dict]:
     s = round((_steps(praise, [3, 6, 10, 15]) * 2 + _steps(t.get("words_per_min"), [50, 70, 90, 110])) / 3 + 0.01)
     p = ev.get("praise", [])
     e = [_ev(h["t"], f"Praise (\"{h['phrase']}\")") for h in (p[:1] + p[len(p) // 2: len(p) // 2 + 1])]
-    e.append(_ev(p[-1]["t"] if p else "00:00:00", f"Praise {praise:.0f} times per 10 minutes; "
+    e.append(_ev(p[-1]["t"] if p else t0, f"Praise {praise:.0f} times per 10 minutes; "
                  f"{t.get('words_per_min', 0):.0f} words a minute; pitch varies by {pitch or 0:.1f} semitones"))
     out.append(_crit("Tone and energy", s, e))
 
-    # 5. Conclusion and homework.
+    # 5. Conclusion: closing words in the last five minutes.
     end = dur or 1e9
     wrap = _hits(ev, "wrapup", end - 300)
-    hw_late = _hits(ev, "homework", end - 600)
-    hw_any = ev.get("homework", [])
-    s = 1 + min(2, len(wrap)) + (2 if hw_late else 1 if hw_any else 0)
-    e = [_ev(h["t"], f"Closing words (\"{h['phrase']}\")") for h in wrap[-2:]]
-    e += [_ev(h["t"], f"Homework mentioned (\"{h['phrase']}\")") for h in (hw_late or hw_any)[-2:]]
+    e = [_ev(h["t"], f"Closing words (\"{h['phrase']}\")") for h in wrap[-3:]]
     if not wrap:
         e.append(_ev(hms(max(0, end - 300)), "No closing words found in the last five minutes"))
+    out.append(_crit("Conclusion", 1 + 2 * min(2, len(wrap)), e))
+
+    # 6. Homework: given near the end, mentioned earlier only, or not at all.
+    hw_late = _hits(ev, "homework", end - 600)
+    hw_any = ev.get("homework", [])
+    e = [_ev(h["t"], f"Homework mentioned (\"{h['phrase']}\")") for h in (hw_late or hw_any)[-2:]]
+    if hw_any and not hw_late:
+        e.append(_ev(hms(max(0, end - 600)), "Homework was not mentioned in the last ten minutes"))
     if not hw_any:
         e.append(_ev(hms(max(0, end - 600)), "Homework was not mentioned"))
-    out.append(_crit("Conclusion and homework", s, e))
+    out.append(_crit("Homework given", 5 if hw_late else 3 if hw_any else 1, e))
 
-    # 6. Topic video or activity (bonus-like: counted from wording only).
+    # 7. Topic video or activity (bonus-like: counted from wording only).
     act = ev.get("activity", [])
     s = _steps(len(act) / max(1, dur / 600), [0.5, 1.5, 3, 5])
     e = [_ev(h["t"], f"Activity wording (\"{h['phrase']}\")") for h in (act[:1] + act[len(act) // 2: len(act) // 2 + 1])]
-    e.append(_ev(act[-1]["t"] if act else "00:00:00", f"{len(act)} mentions of a puzzle, game, quiz or video"))
+    e.append(_ev(act[-1]["t"] if act else t0, f"{len(act)} mentions of a puzzle, game, quiz or video"))
     out.append(_crit("Topic video or activity", s, e, weight=0))
     return out
 
@@ -197,19 +224,28 @@ def _children(f: dict) -> dict:
     top2 = c.get("top_two_turn_share")
     turns_pm = c.get("child_turns", 0) / (dur / 60)
     w_turns = W_CHILD_TURNS if c.get("reliability") == "estimate" else W_CHILD_TURNS_LOW
+    # Moments to point at; with no child speech at all, the first words of the class.
+    ce = c.get("evidence", {})
+    t0 = _class_start(f)
+    first_t = ce.get("first_t", t0)
+    long_note = (f"; the longest child turn, {ce['longest_turn_s']} s, starts here" if ce.get("longest_turn_s") else "")
+    quiet_note = (f"; longest stretch with no child speaking: {ce['quiet_from']} to {ce['quiet_to']}"
+                  if ce.get("quiet_s") else "")
     crits = [
         _crit("Children's talk share", _steps(share, [0.08, 0.15, 0.22, 0.30]),
-              [_ev("00:00:00", f"Voices other than the tutor's made up {share:.0%} of speech")], weight=0),
+              [_ev(ce.get("longest_turn_t", t0), f"Voices other than the tutor's made up {share:.0%} of speech" + long_note)],
+              weight=0),
         _crit("How often children spoke", _steps(turns_pm, [1, 2, 3.5, 5]),
-              [_ev("00:00:00", f"About {c.get('child_turns', 0)} turns by children, {turns_pm:.1f} a minute")], weight=w_turns),
+              [_ev(ce.get("quiet_from", first_t), f"About {c.get('child_turns', 0)} turns by children, "
+                   f"{turns_pm:.1f} a minute" + quiet_note)], weight=w_turns),
     ]
     if n <= 1:
         note = "One child's voice heard, so balance between children does not apply" if n else "No child's voice was picked out"
-        crits.append(_crit("Balance of turns", 3 if n else 1, [_ev("00:00:00", note)], weight=0))
+        crits.append(_crit("Balance of turns", 3 if n else 1, [_ev(first_t, note)], weight=0))
     else:
         top1 = max(d["turns"] for d in dist) / max(1, sum(d["turns"] for d in dist))
         crits.append(_crit("Balance of turns", 5 - _steps(top1, [0.5, 0.65, 0.8, 0.9]) + 1,
-                           [_ev("00:00:00", f"{n} different voices; the most frequent took {top1:.0%} of turns")], weight=0))
+                           [_ev(first_t, f"{n} different voices; the most frequent took {top1:.0%} of turns")], weight=0))
     h1, h2 = c.get("child_seconds_h1"), c.get("child_seconds_h2")
     trend = ""
     if h1 is not None and h2 is not None and h1 + h2 > 0:
@@ -219,7 +255,7 @@ def _children(f: dict) -> dict:
         trend = (f"Children spoke for about {h1} s in the first half and {h2} s in the second: "
                  + ("they stayed involved." if ratio >= 0.7 else "they were heard less as the class went on."))
     else:
-        crits.append(_crit("Staying involved to the end", 1, [_ev("00:00:00", "Too little child speech to compare halves")], weight=0))
+        crits.append(_crit("Staying involved to the end", 1, [_ev(hms(dur / 2), "Too little child speech to compare halves")], weight=0))
     return {"score": sum(x["score"] for x in crits), "max": 5 * len(crits),
             "reliability": c.get("reliability", "low"), "talk_share": share, "distinct_speakers": n,
             "turn_distribution": dist, "top_two_turn_share": top2, "trend": trend, "criteria": crits}
@@ -232,7 +268,8 @@ _TRY = {
     "New joiners introduced": "When someone new joins, pause and let them say their name and one thing about themselves.",
     "Questions by name, everyone included": "Put each question to one child by name and go round the whole group before repeating anyone.",
     "Tone and energy": "Praise the attempt out loud each time a child answers, and vary your voice when you move to a new idea.",
-    "Conclusion and homework": "Keep the last three minutes for a recap, the homework and a proper goodbye.",
+    "Conclusion": "Keep the last three minutes for a recap of what was learnt and a proper goodbye.",
+    "Homework given": "Set the homework out loud before the goodbye and say where you will share it.",
     "Topic video or activity": "Add one short puzzle, game or video on the topic so the children do something, not only listen.",
     "Children's talk share": "Ask more open questions and wait a few seconds longer for the answer.",
     "How often children spoke": "Break explanations into shorter steps with a question to a child after each.",
@@ -245,7 +282,7 @@ def _coaching(crits: list[dict], gates: list[dict]) -> list[dict]:
     points = []
     for g in gates:
         if not g["passed"]:
-            points.append({"t": "00:00:00", "what_happened": f"{g['name']}: {g['evidence']}.",
+            points.append({"t": g["t"], "what_happened": f"{g['name']}: {g['evidence']}.",
                            "try_instead": "Fix this before the next class; it limits the grade whatever else goes well."})
     for c in sorted((c for c in crits if c["weight"]), key=lambda c: c["score"]):
         if c["score"] <= 3 and len(points) < 3:
@@ -273,9 +310,10 @@ def _regrade(r: dict) -> dict:
     cap = meta["gate_cap"]
     grade = GRADES[min(GRADES.index(raw), GRADES.index(cap))]
 
-    judged = meta.get("judged_by_llm", [])
+    judged = meta.get("judged_by_ai", [])
+    unjudged = [g["name"].lower() for g in r["gates"] if g.get("status") == "not_judged"]
     margin = min(abs(pct - cut) for cut, _ in GRADE_BANDS[:-1])
-    confidence = "low" if margin < 0.025 else "high" if margin >= 0.06 and judged else "medium"
+    confidence = "low" if margin < 0.025 else "high" if margin >= 0.06 and judged and not unjudged else "medium"
     failed = [g["name"].lower() for g in r["gates"] if not g["passed"]]
     reliable = children["reliability"] == "estimate"
     r["grade"], r["confidence"] = grade, confidence
@@ -284,9 +322,10 @@ def _regrade(r: dict) -> dict:
                     f"({'estimate' if reliable else 'low-reliability estimate'})"
                     + (f"; grade limited to {cap} because of: {', '.join(failed)}" if grade != raw else "")
                     + (f"; compliance issue: {', '.join(failed)}" if failed and grade == raw else "")
+                    + (f"; not enough video to judge: {', '.join(unjudged)}" if unjudged else "")
                     + ("; introduction, tone and conclusion judged by the AI review."
                        if judged else "; introduction, tone and conclusion estimated by rules, with no AI review."))
-    meta.update(score_share=pct, grade_before_gates=raw, soft_criteria_source="llm" if judged else "rules")
+    meta.update(score_share=pct, grade_before_gates=raw, soft_criteria_source="ai" if judged else "rules")
     return r
 
 
@@ -294,7 +333,8 @@ def apply_judgements(result: dict, judgements: dict) -> dict:
     """Regrade with an AI review's 0-5 scores for the four soft criteria (keys of SOFT).
 
     judgements: {key: {"score": 0-5, "evidence": [{"t": "HH:MM:SS", "note": ""}]}}. Each
-    valid entry replaces the rules' estimate for that criterion and makes it count.
+    valid entry replaces the rules' estimate for that criterion, makes it count and
+    marks it "source": "ai". "conclusion" is the conclusion only; homework stays a rule.
     Unknown keys and unusable scores are ignored. Gates still cap the grade. Returns a
     new dict; call it before folding the review's own summary into the result.
     """
@@ -309,9 +349,9 @@ def apply_judgements(result: dict, judgements: dict) -> dict:
         ev = [_ev(str(e["t"]), str(e["note"])) for e in j.get("evidence") or []
               if isinstance(e, dict) and e.get("t") and e.get("note")]
         c.update(rules_score=c.get("rules_score", c["score"]), score=int(round(max(0, min(5, j["score"])))),
-                 weight=W_COUNTED, source="llm", evidence=ev[:4] or c["evidence"])
+                 weight=W_COUNTED, source="ai", evidence=ev[:4] or c["evidence"])
         judged.append(key)
-    r["meta"]["judged_by_llm"] = judged
+    r["meta"]["judged_by_ai"] = judged
     return _regrade(r)
 
 
