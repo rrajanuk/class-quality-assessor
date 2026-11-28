@@ -15,10 +15,15 @@ from src.common import hms
 GRADE_BANDS = [(0.72, "Excellent"), (0.58, "Good"), (0.44, "Average"), (0.0, "Poor")]
 GRADES = ["Poor", "Average", "Good", "Excellent"]
 
-# Compliance gates: (threshold, grade cap when failed).
-CAMERA_MIN_FACE_SHARE = 0.25   # a face must be found in at least a quarter of sampled frames
+# Compliance gates: threshold and the grade cap when failed. A "tutor frame" is a
+# sampled frame (after the first minute) whose speaker view shows the academy backdrop.
+BACKDROP_MIN_SHARE = 0.10      # tutor frames as a share of sampled frames
+BACKDROP_CAP = "Poor"
+CAMERA_MAX_GAP_S = 900         # longest stretch with no tutor frame
+CAMERA_MIN_FACE_SHARE = 0.25   # used instead when there is no backdrop to recognise the tutor by
 CAMERA_CAP = "Poor"
-LIGHT_MIN_FACE_LUMA = 60.0     # median brightness of the face region, 0-255
+FACE_MIN_SHARE = 0.50          # share of tutor frames in which a face is found
+LIGHT_MIN_FACE_LUMA = 60.0     # median brightness of the tutor's face region, 0-255
 LIGHT_CAP = "Average"
 AUDIO_MIN_SNR_DB = 20.0
 AUDIO_MIN_SPEECH_SHARE = 0.15
@@ -60,27 +65,32 @@ def _gates(f: dict) -> tuple[list[dict], str]:
         if not passed and GRADES.index(fail_cap) < GRADES.index(cap):
             cap = fail_cap
 
-    bg = v.get("bg_template_share")
-    gates.append({"name": "Branded background present", "passed": True, "checked": False,
-                  "evidence": ("Not confirmed automatically; please check by eye. "
-                               + (f"The usual dark backdrop colours matched {bg:.0%} of frames with a face."
-                                  if bg is not None else "No face frames to check."))})
+    n, share = v.get("frames", 0), v.get("tutor_frame_share") or 0.0
+    has_backdrop = share >= BACKDROP_MIN_SHARE
+    gate("Branded background present", has_backdrop,
+         f"The dark 8x8 backdrop was recognised in {share:.0%} of {n} sampled frames"
+         + ("" if has_backdrop else "; the speaker views show other backgrounds"), BACKDROP_CAP)
 
-    share = v.get("face_share") or 0.0
-    gaps = v.get("no_face_stretches", [])
-    longest = max(gaps, key=lambda g: g["seconds"]) if gaps else None
-    note = f"A face was found in {share:.0%} of {v.get('frames', 0)} sampled frames"
-    if longest:
-        note += f"; longest stretch without one {longest['from']} to {longest['to']}"
-    gate("Tutor camera on throughout", share >= CAMERA_MIN_FACE_SHARE, note, CAMERA_CAP)
-
-    luma = v.get("face_luma_median")
-    if luma is None:
-        gate("Face visible and well lit", False, "No face could be measured", LIGHT_CAP)
+    if has_backdrop:
+        gap = v.get("tutor_gap_longest_s", 0)
+        gate("Tutor camera on throughout", gap < CAMERA_MAX_GAP_S,
+             f"Tutor on screen in {share:.0%} of sampled frames; longest stretch without the tutor on screen "
+             f"{v.get('tutor_gap_from')} to {v.get('tutor_gap_to')} ({gap // 60} min)", CAMERA_CAP)
+        seen, luma = v.get("tutor_face_share") or 0.0, v.get("tutor_face_luma_median")
+        note = f"A face was found in {seen:.0%} of the frames showing the tutor's backdrop"
+        if luma is not None:
+            note += f"; face brightness {luma:.0f}/255 (median), dim in {v.get('tutor_face_dim_share') or 0:.0%} of them"
+        gate("Face visible and well lit", seen >= FACE_MIN_SHARE and (luma or 0) >= LIGHT_MIN_FACE_LUMA, note, LIGHT_CAP)
     else:
-        dim = v.get("face_dim_share") or 0.0
-        gate("Face visible and well lit", luma >= LIGHT_MIN_FACE_LUMA,
-             f"Face brightness {luma:.0f}/255 (median); dim in {dim:.0%} of frames with a face", LIGHT_CAP)
+        # Without the backdrop the tutor cannot be told from the children on screen,
+        # so these two fall back to any face in the speaker view and say so.
+        seen, luma = v.get("face_share") or 0.0, v.get("face_luma_median")
+        gate("Tutor camera on throughout", seen >= CAMERA_MIN_FACE_SHARE,
+             f"No backdrop to recognise the tutor by; a face (tutor or child) was found in {seen:.0%} of sampled frames",
+             CAMERA_CAP)
+        gate("Face visible and well lit", (luma or 0) >= LIGHT_MIN_FACE_LUMA,
+             "No backdrop to recognise the tutor by; " + (f"median brightness of any face {luma:.0f}/255"
+                                                          if luma is not None else "no face could be measured"), LIGHT_CAP)
 
     snr, speech = a.get("snr_db", 0.0), a.get("speech_share", 0.0)
     gate("Audio and video clear", snr >= AUDIO_MIN_SNR_DB and speech >= AUDIO_MIN_SPEECH_SHARE,

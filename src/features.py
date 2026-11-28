@@ -29,24 +29,36 @@ TILE = (1066, 0, 1280, 120)  # x0, y0, x1, y1 at 1280 px frame width
 MIN_FACE = 20  # px; smaller detections are artwork on the shared screen
 BIG_FACE = 90  # px; a face this wide means full-frame speaker view
 
-# Border cells (rows 0-2; columns 0, 1, 4, 5) of a 6x4 mean-colour grid over the
-# speaker video. Two tints of one dark backdrop recur in half the samples; they
-# were learnt from colour statistics only, nobody looked at a frame.
-_BORDER = [(r, c) for r in range(3) for c in (0, 1, 4, 5)]
-_BG_TEMPLATES = np.array([
-    [[25, 22, 33], [36, 33, 44], [43, 40, 51], [16, 13, 24], [35, 32, 43], [42, 39, 50],
-     [57, 54, 65], [17, 14, 25], [25, 22, 33], [48, 45, 56], [54, 51, 59], [16, 13, 22]],
-    [[33, 31, 34], [45, 43, 46], [54, 52, 55], [23, 21, 24], [43, 41, 44], [53, 51, 54],
-     [69, 67, 70], [25, 23, 26], [31, 29, 32], [60, 58, 61], [66, 64, 67], [23, 21, 24]],
-], dtype=np.float32)
-BG_MATCH_DIST = 18.0
+# The academy backdrop, as described by a person who looked at a contact sheet:
+# near-black, large white figures and a black-and-white checkerboard, almost no
+# colour, with the tutor sitting bottom centre. It is recognised from colour and
+# contrast shares over the upper part of the speaker view; no image from any
+# recording is stored. Only tutors use it, so it also marks "this is the tutor".
+BACKDROP_TOP = 0.55          # look at the upper 55%, above the tutor's head and shoulders
+BACKDROP_MIN_DARK = 0.45     # share of pixels that are near-black
+BACKDROP_WHITE = (0.02, 0.35)  # share that is bright and unsaturated (the figures)
+BACKDROP_MAX_COLOUR = 0.05   # share that is saturated; virtual scenery fails here
+BACKDROP_MIN_EDGES = 0.02    # share on a sharp edge; a blank dark tile fails here
+SKIP_START_S = 60.0          # recordings open on blank frames before anyone is on screen
 
 
 # ---------------------------------------------------------------- visual
 
-def _grid(img: np.ndarray) -> np.ndarray:
-    g = cv2.resize(img, (6, 4), interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(np.float32)
-    return np.array([g[r, c] for r, c in _BORDER])
+def backdrop_stats(region: np.ndarray) -> dict:
+    """Colour and contrast shares over the upper part of a speaker view, at tile size."""
+    x0, y0, x1, y1 = TILE
+    small = cv2.resize(region, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
+    top = small[: int(small.shape[0] * BACKDROP_TOP)]
+    hsv = cv2.cvtColor(top, cv2.COLOR_BGR2HSV)
+    sat, val = hsv[:, :, 1].astype(int), hsv[:, :, 2].astype(int)
+    edges = cv2.Canny(cv2.cvtColor(top, cv2.COLOR_BGR2GRAY), 80, 160) > 0
+    return {"dark": float((val < 60).mean()), "white": float(((val > 170) & (sat < 50)).mean()),
+            "colour": float(((sat > 90) & (val > 60)).mean()), "edges": float(edges.mean())}
+
+
+def is_backdrop(st: dict) -> bool:
+    return (st["dark"] >= BACKDROP_MIN_DARK and BACKDROP_WHITE[0] <= st["white"] <= BACKDROP_WHITE[1]
+            and st["colour"] <= BACKDROP_MAX_COLOUR and st["edges"] >= BACKDROP_MIN_EDGES)
 
 
 def _stretches(times: list[float], flags: list[bool], min_len: float) -> list[dict]:
@@ -65,7 +77,7 @@ def _stretches(times: list[float], flags: list[bool], min_len: float) -> list[di
 
 def visual_features(cdir: Path) -> dict:
     """Per-frame face, brightness and backdrop numbers for the frames cached in cdir."""
-    out_path = cdir / "visual.json"
+    out_path = cdir / "visual_v2.json"
     if out_path.exists():
         return json.loads(out_path.read_text())
     fdir = next(cdir.glob("frames_*s"))
@@ -83,21 +95,23 @@ def visual_features(cdir: Path) -> dict:
         tile_gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
         in_tile = [x for x in faces if x[0] + x[2] / 2 > x0 and x[1] + x[3] / 2 < y1 + 5]
         big = [x for x in faces if x[2] >= BIG_FACE]
-        row = {"t": f["t"], "mode": "none", "face_luma": None, "bg_dist": None,
-               "tile_dark": bool(tile_gray.mean() < 60 and tile_gray.std() < 25),
-               "frame_luma": float(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).mean())}
-        pick, region = None, None
+        row = {"t": f["t"], "mode": "none", "face_luma": None, "backdrop": None,
+               "tile_dark": bool(tile_gray.mean() < 60 and tile_gray.std() < 25)}
+        pick = None
         if in_tile:
-            pick, region, row["mode"] = max(in_tile, key=lambda x: x[2]), tile, "tile"
+            pick, row["mode"] = max(in_tile, key=lambda x: x[2]), "tile"
         elif big:
-            pick, region, row["mode"] = max(big, key=lambda x: x[2]), img, "full"
+            pick, row["mode"] = max(big, key=lambda x: x[2]), "full"
         if pick is not None:
             fx, fy, fw, fh = (int(max(0, v)) for v in pick[:4])
             face = cv2.cvtColor(img[fy:fy + fh, fx:fx + fw], cv2.COLOR_BGR2GRAY)
             row["face_luma"] = float(face.mean()) if face.size else None
             row["face_w"] = float(pick[2])
-            d = np.abs(_BG_TEMPLATES - _grid(region)[None]).mean(axis=(1, 2))
-            row["bg_dist"] = float(d.min())
+        # Where is the backdrop: in the corner tile (screen shared) or filling the frame?
+        if is_backdrop(backdrop_stats(tile)):
+            row["backdrop"] = "tile"
+        elif row["mode"] != "tile" and is_backdrop(backdrop_stats(img)):
+            row["backdrop"] = "full"
         rows.append(row)
     out = {"rows": rows}
     out_path.write_text(json.dumps(out))
@@ -105,43 +119,47 @@ def visual_features(cdir: Path) -> dict:
 
 
 def summarise_visual(vis: dict, tutor_spans: list[tuple[float, float]] | None = None) -> dict:
-    rows = vis["rows"]
+    """Shares over sampled frames after the first minute. A "tutor frame" shows the backdrop."""
+    rows = [r for r in vis["rows"] if r["t"] >= SKIP_START_S] or vis["rows"]
     n = len(rows)
     if not n:
         return {}
     times = [r["t"] for r in rows]
     face = [r["mode"] != "none" for r in rows]
-    lum = [r["face_luma"] for r in rows if r["face_luma"] is not None]
-    bg = [r["bg_dist"] for r in rows if r["bg_dist"] is not None]
-    dark_no_face = [r["tile_dark"] and r["mode"] == "none" for r in rows]
+    tutor = [r["backdrop"] is not None for r in rows]
+    # The tutor's face counts only when it is found in the same view as the backdrop.
+    tutor_face = [r["backdrop"] is not None and r["mode"] == r["backdrop"] for r in rows]
+    lum = [r["face_luma"] for r, tf in zip(rows, tutor_face) if tf and r["face_luma"] is not None]
+    any_lum = [r["face_luma"] for r in rows if r["face_luma"] is not None]
+    k = sum(tutor)
+    tt = [t for t, f in zip(times, tutor) if f]
+    gaps = [(b - a, a, b) for a, b in zip([times[0]] + tt, tt + [times[-1]])]
+    longest = max(gaps) if gaps else (0.0, 0.0, 0.0)
     out = {
         "frames": n,
         "face_share": round(sum(face) / n, 3),
-        "screen_share_share": round(sum(r["mode"] == "tile" or r["tile_dark"] for r in rows) / n, 3),
+        "face_luma_median": round(float(np.median(any_lum)), 1) if any_lum else None,
+        "tutor_frames": k,
+        "tutor_frame_share": round(k / n, 3),
+        "tutor_face_share": round(sum(tutor_face) / k, 3) if k else None,
+        "tutor_face_frames": sum(tutor_face),
+        "tutor_face_luma_median": round(float(np.median(lum)), 1) if lum else None,
+        "tutor_face_dim_share": round(float(np.mean(np.array(lum) < 70)), 3) if lum else None,
+        "tutor_gap_longest_s": round(longest[0]),
+        "tutor_gap_from": hms(longest[1]), "tutor_gap_to": hms(longest[2]),
+        "tutor_gaps_over_5min": sum(g[0] >= 300 for g in gaps),
+        "first_tutor_frame": hms(tt[0]) if tt else None,
         "full_view_share": round(sum(r["mode"] == "full" for r in rows) / n, 3),
-        "face_luma_median": round(float(np.median(lum)), 1) if lum else None,
-        "face_dim_share": round(float(np.mean(np.array(lum) < 70)), 3) if lum else None,
-        "bg_template_share": round(float(np.mean(np.array(bg) < BG_MATCH_DIST)), 3) if bg else None,
-        "bg_dist_median": round(float(np.median(bg)), 1) if bg else None,
-        "dark_tile_share": round(sum(dark_no_face) / n, 3),
-        "no_face_stretches": _stretches(times, [not f for f in face], 60.0),
-        "dark_tile_stretches": _stretches(times, dark_no_face, 60.0),
+        "blank_tile_share": round(sum(r["tile_dark"] and r["mode"] == "none" and r["backdrop"] is None for r in rows) / n, 3),
     }
-    out["no_face_longest_s"] = max((s["seconds"] for s in out["no_face_stretches"]), default=0)
     if tutor_spans:
-        # Only frames taken while the tutor was the one talking (platform transcript).
+        # Frames taken while the tutor's voice was active (estimate from speakers.py).
         starts = np.array([s for s, _ in tutor_spans])
         ends = np.array([e for _, e in tutor_spans])
         sel = [bool(((starts - 1 <= r["t"]) & (r["t"] <= ends + 1)).any()) for r in rows]
-        k = sum(sel)
-        if k:
-            out["tutor_frames"] = k
-            out["tutor_face_share"] = round(sum(f for f, s in zip(face, sel) if s) / k, 3)
-            out["tutor_dark_tile_share"] = round(sum(d for d, s in zip(dark_no_face, sel) if s) / k, 3)
-            tb = [r["bg_dist"] for r, s in zip(rows, sel) if s and r["bg_dist"] is not None]
-            tl = [r["face_luma"] for r, s in zip(rows, sel) if s and r["face_luma"] is not None]
-            out["tutor_bg_template_share"] = round(float(np.mean(np.array(tb) < BG_MATCH_DIST)), 3) if tb else None
-            out["tutor_face_luma_median"] = round(float(np.median(tl)), 1) if tl else None
+        if sum(sel):
+            out["tutor_voice_frames"] = sum(sel)
+            out["tutor_seen_while_speaking"] = round(sum(f for f, s in zip(tutor, sel) if s) / sum(sel), 3)
     return out
 
 
@@ -495,8 +513,8 @@ def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
 
     say("video", "running", "")
     extract_frames(video, out_dir=cdir)
-    visual = summarise_visual(visual_features(cdir))
-    say("video", "done", f"{visual.get('frames', 0)} frames checked")
+    vis = visual_features(cdir)
+    say("video", "done", f"{len(vis['rows'])} frames checked")
 
     sp_path = cdir / "speakers.json"
     if sp_path.exists():
@@ -507,6 +525,7 @@ def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
     labelled = _label_segments(segs, sp["windows"])
     reliable = sp["reliability"] == "estimate"
     tutor_spans = [tuple(x) for x in sp["tutor_spans"]] if reliable else None
+    visual = summarise_visual(vis, tutor_spans)
     children = {k: sp[k] for k in ("talk_share", "distinct_speakers", "turn_distribution", "child_turns",
                                     "reliability", "separation", "pitch_gap_semitones")}
     children.update(_child_trend(labelled))
