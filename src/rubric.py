@@ -9,10 +9,13 @@ kept coarse and explainable (see docs/findings.md).
 """
 from __future__ import annotations
 
+import copy
+
 from src.common import hms
 
-# Share of the available points needed for each grade.
-GRADE_BANDS = [(0.72, "Excellent"), (0.58, "Good"), (0.44, "Average"), (0.0, "Poor")]
+# Share of the counted points needed for each grade: an average of 4, 3 and 2.25
+# out of 5 across the counted criteria.
+GRADE_BANDS = [(0.80, "Excellent"), (0.60, "Good"), (0.45, "Average"), (0.0, "Poor")]
 GRADES = ["Poor", "Average", "Good", "Excellent"]
 
 # Compliance gates: threshold and the grade cap when failed. A "tutor frame" is a
@@ -29,8 +32,17 @@ AUDIO_MIN_SNR_DB = 20.0
 AUDIO_MIN_SPEECH_SHARE = 0.15
 AUDIO_CAP = "Average"
 
-# The children's panel counts half when voices could not be told apart reliably.
-CHILD_WEIGHT_LOW_RELIABILITY = 0.5
+# Which criteria count towards the grade. On the ten graded samples only some of
+# the rule-based scores moved with the reviewers' grades (docs/findings.md); the
+# flat or misleading ones are still shown, with weight 0, but do not move the grade.
+W_COUNTED = 1.0
+W_CHILD_TURNS = 0.5            # children's speech is an estimate, so it counts half...
+W_CHILD_TURNS_LOW = 0.25       # ...and a quarter when voices could not be told apart well
+NOT_COUNTED = "Shown for information; not counted towards the grade"
+
+# The four soft criteria an AI review may re-judge: judgement key -> criterion name.
+SOFT = {"intro_rapport": "Introduction and rapport", "new_joiner_welcome": "New joiners introduced",
+        "energy_warmth": "Tone and energy", "conclusion": "Conclusion and homework"}
 
 
 def _steps(value: float | None, cuts: list[float]) -> int:
@@ -40,8 +52,11 @@ def _steps(value: float | None, cuts: list[float]) -> int:
     return 1 + sum(value >= c for c in cuts)
 
 
-def _crit(name: str, score: int, evidence: list[dict]) -> dict:
-    return {"name": name, "score": int(max(0, min(5, score))), "max": 5, "evidence": evidence[:4]}
+def _crit(name: str, score: int, evidence: list[dict], weight: float = W_COUNTED) -> dict:
+    if not weight:
+        evidence = evidence[:3] + [_ev(evidence[0]["t"] if evidence else "00:00:00", NOT_COUNTED)]
+    return {"name": name, "score": int(max(0, min(5, score))), "max": 5, "weight": weight,
+            "source": "rules", "evidence": evidence[:4]}
 
 
 def _ev(t: str, note: str) -> dict:
@@ -120,13 +135,13 @@ def _tutor(f: dict) -> list[dict]:
                  + ("" if rapport else ", with no personal check-in before it")))
     out.append(_crit("Introduction and rapport", s, e))
 
-    # 2. New joiners: only scoreable when one is mentioned; otherwise neutral.
+    # 2. New joiners: wording shows that one was mentioned, not whether they were given
+    # time, so the rules leave this neutral and uncounted; an AI review can judge it.
     nj = ev.get("new_joiner", [])
-    if nj:
-        out.append(_crit("New joiners introduced", 3 + min(2, len(nj)),
-                         [_ev(h["t"], f"New joiner or self-introduction mentioned (\"{h['phrase']}\")") for h in nj[:3]]))
-    else:
-        out.append(_crit("New joiners introduced", 3, [_ev(hms(first), "No new joiner was mentioned, so this is scored neutral")]))
+    e = [_ev(h["t"], f"New joiner or self-introduction mentioned (\"{h['phrase']}\")") for h in nj[:2]]
+    e.append(_ev(nj[0]["t"] if nj else hms(first), "Whether a new joiner was given time cannot be told from wording alone"
+                 if nj else "No new joiner was mentioned"))
+    out.append(_crit("New joiners introduced", 3, e, weight=0))
 
     # 3. Questions, by name, to everyone.
     qpm = t.get("questions_per_min", 0.0)
@@ -168,7 +183,7 @@ def _tutor(f: dict) -> list[dict]:
     s = _steps(len(act) / max(1, dur / 600), [0.5, 1.5, 3, 5])
     e = [_ev(h["t"], f"Activity wording (\"{h['phrase']}\")") for h in (act[:1] + act[len(act) // 2: len(act) // 2 + 1])]
     e.append(_ev(act[-1]["t"] if act else "00:00:00", f"{len(act)} mentions of a puzzle, game, quiz or video"))
-    out.append(_crit("Topic video or activity", s, e))
+    out.append(_crit("Topic video or activity", s, e, weight=0))
     return out
 
 
@@ -181,29 +196,30 @@ def _children(f: dict) -> dict:
     dist = c.get("turn_distribution", [])
     top2 = c.get("top_two_turn_share")
     turns_pm = c.get("child_turns", 0) / (dur / 60)
+    w_turns = W_CHILD_TURNS if c.get("reliability") == "estimate" else W_CHILD_TURNS_LOW
     crits = [
         _crit("Children's talk share", _steps(share, [0.08, 0.15, 0.22, 0.30]),
-              [_ev("00:00:00", f"Voices other than the tutor's made up {share:.0%} of speech")]),
+              [_ev("00:00:00", f"Voices other than the tutor's made up {share:.0%} of speech")], weight=0),
         _crit("How often children spoke", _steps(turns_pm, [1, 2, 3.5, 5]),
-              [_ev("00:00:00", f"About {c.get('child_turns', 0)} turns by children, {turns_pm:.1f} a minute")]),
+              [_ev("00:00:00", f"About {c.get('child_turns', 0)} turns by children, {turns_pm:.1f} a minute")], weight=w_turns),
     ]
     if n <= 1:
         note = "One child's voice heard, so balance between children does not apply" if n else "No child's voice was picked out"
-        crits.append(_crit("Balance of turns", 3 if n else 1, [_ev("00:00:00", note)]))
+        crits.append(_crit("Balance of turns", 3 if n else 1, [_ev("00:00:00", note)], weight=0))
     else:
         top1 = max(d["turns"] for d in dist) / max(1, sum(d["turns"] for d in dist))
         crits.append(_crit("Balance of turns", 5 - _steps(top1, [0.5, 0.65, 0.8, 0.9]) + 1,
-                           [_ev("00:00:00", f"{n} different voices; the most frequent took {top1:.0%} of turns")]))
+                           [_ev("00:00:00", f"{n} different voices; the most frequent took {top1:.0%} of turns")], weight=0))
     h1, h2 = c.get("child_seconds_h1"), c.get("child_seconds_h2")
     trend = ""
     if h1 is not None and h2 is not None and h1 + h2 > 0:
         ratio = h2 / max(1, h1)
         crits.append(_crit("Staying involved to the end", _steps(ratio, [0.3, 0.5, 0.7, 0.9]),
-                           [_ev(hms(dur / 2), f"Children spoke for {h1} s in the first half and {h2} s in the second")]))
+                           [_ev(hms(dur / 2), f"Children spoke for {h1} s in the first half and {h2} s in the second")], weight=0))
         trend = (f"Children spoke for about {h1} s in the first half and {h2} s in the second: "
                  + ("they stayed involved." if ratio >= 0.7 else "they were heard less as the class went on."))
     else:
-        crits.append(_crit("Staying involved to the end", 1, [_ev("00:00:00", "Too little child speech to compare halves")]))
+        crits.append(_crit("Staying involved to the end", 1, [_ev("00:00:00", "Too little child speech to compare halves")], weight=0))
     return {"score": sum(x["score"] for x in crits), "max": 5 * len(crits),
             "reliability": c.get("reliability", "low"), "talk_share": share, "distinct_speakers": n,
             "turn_distribution": dist, "top_two_turn_share": top2, "trend": trend, "criteria": crits}
@@ -231,7 +247,7 @@ def _coaching(crits: list[dict], gates: list[dict]) -> list[dict]:
         if not g["passed"]:
             points.append({"t": "00:00:00", "what_happened": f"{g['name']}: {g['evidence']}.",
                            "try_instead": "Fix this before the next class; it limits the grade whatever else goes well."})
-    for c in sorted(crits, key=lambda c: c["score"]):
+    for c in sorted((c for c in crits if c["weight"]), key=lambda c: c["score"]):
         if c["score"] <= 3 and len(points) < 3:
             e = c["evidence"][-1]
             points.append({"t": e["t"], "what_happened": f"{c['name']} scored {c['score']}/5: {e['note']}.",
@@ -240,8 +256,63 @@ def _coaching(crits: list[dict], gates: list[dict]) -> list[dict]:
 
 
 def _strengths(crits: list[dict]) -> list[str]:
-    best = [c for c in sorted(crits, key=lambda c: -c["score"]) if c["score"] >= 4][:3]
+    best = [c for c in sorted(crits, key=lambda c: -c["score"]) if c["score"] >= 4 and c["weight"]][:3]
     return [f"{c['name']} ({c['score']}/5): {c['evidence'][0]['note']} at {c['evidence'][0]['t']}" for c in best]
+
+
+# ---------------------------------------------------------------- grading
+
+def _regrade(r: dict) -> dict:
+    """Set grade, confidence, summary and totals from the criteria and gates already in r."""
+    tutor, children, meta = r["tutor"], r["children"], r["meta"]
+    crits = tutor["criteria"] + children["criteria"]
+    tutor["score"] = sum(c["score"] for c in tutor["criteria"])
+    children["score"] = sum(c["score"] for c in children["criteria"])
+    pct = round(sum(c["weight"] * c["score"] for c in crits) / sum(c["weight"] * c["max"] for c in crits), 3)
+    raw = next(g for cut, g in GRADE_BANDS if pct >= cut)
+    cap = meta["gate_cap"]
+    grade = GRADES[min(GRADES.index(raw), GRADES.index(cap))]
+
+    judged = meta.get("judged_by_llm", [])
+    margin = min(abs(pct - cut) for cut, _ in GRADE_BANDS[:-1])
+    confidence = "low" if margin < 0.025 else "high" if margin >= 0.06 and judged else "medium"
+    failed = [g["name"].lower() for g in r["gates"] if not g["passed"]]
+    reliable = children["reliability"] == "estimate"
+    r["grade"], r["confidence"] = grade, confidence
+    r["summary"] = (f"{grade}: {pct:.0%} of the counted points; tutor delivery {tutor['score']}/{tutor['max']}, "
+                    f"children's experience {children['score']}/{children['max']} "
+                    f"({'estimate' if reliable else 'low-reliability estimate'})"
+                    + (f"; grade limited to {cap} because of: {', '.join(failed)}" if grade != raw else "")
+                    + (f"; compliance issue: {', '.join(failed)}" if failed and grade == raw else "")
+                    + ("; introduction, tone and conclusion judged by the AI review."
+                       if judged else "; introduction, tone and conclusion estimated by rules, with no AI review."))
+    meta.update(score_share=pct, grade_before_gates=raw, soft_criteria_source="llm" if judged else "rules")
+    return r
+
+
+def apply_judgements(result: dict, judgements: dict) -> dict:
+    """Regrade with an AI review's 0-5 scores for the four soft criteria (keys of SOFT).
+
+    judgements: {key: {"score": 0-5, "evidence": [{"t": "HH:MM:SS", "note": ""}]}}. Each
+    valid entry replaces the rules' estimate for that criterion and makes it count.
+    Unknown keys and unusable scores are ignored. Gates still cap the grade. Returns a
+    new dict; call it before folding the review's own summary into the result.
+    """
+    r = copy.deepcopy(result)
+    by_name = {c["name"]: c for c in r["tutor"]["criteria"]}
+    judged = []
+    for key, name in SOFT.items():
+        j = (judgements or {}).get(key)
+        if not isinstance(j, dict) or isinstance(j.get("score"), bool) or not isinstance(j.get("score"), (int, float)):
+            continue
+        c = by_name[name]
+        ev = [_ev(str(e["t"]), str(e["note"])) for e in j.get("evidence") or []
+              if isinstance(e, dict) and e.get("t") and e.get("note")]
+        c.update(rules_score=c.get("rules_score", c["score"]), score=int(round(max(0, min(5, j["score"])))),
+                 weight=W_COUNTED, source="llm", evidence=ev[:4] or c["evidence"])
+        judged.append(key)
+    r["meta"]["judged_by_llm"] = judged
+    return _regrade(r)
 
 
 # ---------------------------------------------------------------- entry point
@@ -253,27 +324,13 @@ def score(features: dict) -> dict:
     children = _children(features)
     tutor = {"score": sum(c["score"] for c in tutor_crits), "max": 5 * len(tutor_crits), "criteria": tutor_crits}
 
-    reliable = children["reliability"] == "estimate"
-    w = 1.0 if reliable else CHILD_WEIGHT_LOW_RELIABILITY
-    pct = (tutor["score"] + w * children["score"]) / (tutor["max"] + w * children["max"])
-    raw = next(g for cut, g in GRADE_BANDS if pct >= cut)
-    grade = GRADES[min(GRADES.index(raw), GRADES.index(cap))]
-
-    margin = min(abs(pct - cut) for cut, _ in GRADE_BANDS[:-1])
-    confidence = "high" if margin >= 0.06 and reliable else "low" if margin < 0.025 else "medium"
-    failed = [g["name"].lower() for g in gates if not g["passed"]]
-    summary = (f"{grade}: tutor delivery {tutor['score']}/{tutor['max']}, children's experience "
-               f"{children['score']}/{children['max']} ({'estimate' if reliable else 'low-reliability estimate'})"
-               + (f"; grade limited to {cap} because of: {', '.join(failed)}" if grade != raw else "")
-               + (f"; compliance issue: {', '.join(failed)}" if failed and grade == raw else "") + ".")
-    all_crits = tutor_crits + (children["criteria"] if reliable else [])
-    return {
-        "grade": grade, "confidence": confidence, "summary": summary,
+    counted = tutor_crits + children["criteria"]
+    return _regrade({
+        "grade": "", "confidence": "", "summary": "",
         "gates": gates, "tutor": tutor, "children": children,
-        "strengths": _strengths(all_crits),
-        "coaching_points": _coaching(all_crits, gates),
+        "strengths": _strengths(counted),
+        "coaching_points": _coaching(counted, gates),
         "reviewer_note": "",
         "meta": {"duration_s": features.get("meta", {}).get("duration_s", 0), "layers_used": ["local", "rubric"],
-                 "excerpts_sent": 0, "score_share": round(pct, 3), "grade_before_gates": raw,
-                 "language": features.get("meta", {}).get("language")},
-    }
+                 "excerpts_sent": 0, "gate_cap": cap, "language": features.get("meta", {}).get("language")},
+    })
