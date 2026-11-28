@@ -21,6 +21,7 @@ from src.redact import Redactor, leftovers, redact_segments
 MODEL = os.environ.get("LLM_MODEL", "claude-haiku-5-5")
 HEAD_S, TAIL_S = 300, 300  # opening and closing windows
 QUESTION_WINDOW_S, MAX_QUESTION_STRETCHES = 45, 6
+MAX_OUTPUT_TOKENS = 1400  # the JSON (4 judgements with evidence, 2-3 coaching points, a note) measured about 830
 MAX_CHARS = 7000  # hard cap on transcript text sent per assessment
 
 JUDGED = ("intro_rapport", "new_joiner_welcome", "energy_warmth", "conclusion")
@@ -33,7 +34,8 @@ poor, 3 = adequate, 5 = excellent for young learners):
 - intro_rapport: greeting, rapport and a personal opening before teaching starts
 - new_joiner_welcome: new joiners are given time and encouragement to introduce themselves
 - energy_warmth: energetic, pleasant, encouraging tone; specific praise
-- conclusion: a proper wrap-up, homework set, a warm goodbye
+- conclusion: a proper wrap-up, recap and a warm goodbye. Homework is scored separately by the
+  rules, so do not count it for or against the conclusion
 Leave a criterion out if the excerpts contain nothing to judge it on (for example
 no new joiner appears). Each score needs one to three evidence items, each with a
 timestamp that appears in the excerpts and a note saying what happened and why it counts.
@@ -127,7 +129,8 @@ def _call_provider(system: str, user: str, api_key: str, model: str = MODEL) -> 
     client = anthropic.Anthropic(api_key=api_key, timeout=60.0, max_retries=1)
     try:
         msg = client.messages.create(
-            model=model, max_tokens=2000, system=system,
+            model=model, max_tokens=MAX_OUTPUT_TOKENS, system=system,
+            thinking={"type": "disabled"},  # accepted on Haiku 5.5 at effort high or below
             output_config={"effort": "low"},
             messages=[{"role": "user", "content": user}],
         )
@@ -139,6 +142,8 @@ def _call_provider(system: str, user: str, api_key: str, model: str = MODEL) -> 
         raise LLMUnavailable("Could not reach the AI provider.") from e
     except anthropic.APIStatusError as e:
         raise LLMUnavailable(f"The AI provider returned an error (status {e.status_code}).") from e
+    if msg.stop_reason == "max_tokens":
+        raise LLMUnavailable("The AI review was cut off before it finished.")
     if msg.stop_reason == "refusal":
         raise LLMUnavailable("The AI provider declined to review this excerpt.")
     LAST_USAGE.update(input_tokens=msg.usage.input_tokens, output_tokens=msg.usage.output_tokens)

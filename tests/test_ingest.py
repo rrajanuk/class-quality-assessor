@@ -34,3 +34,15 @@ def test_upload_rejects_non_video_and_cleans_up(tmp_path, monkeypatch):
     assert got.path.exists()
     got.cleanup()
     assert not got.path.exists()
+
+
+def test_probe_duration_and_estimate(tmp_path):
+    import subprocess
+
+    import imageio_ffmpeg
+    clip = tmp_path / "t.mp4"
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=2:s=64x64:r=5",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True)
+    assert 1.5 < ingest.probe_duration(clip) < 2.6
+    assert ingest.probe_duration(tmp_path / "missing.mp4") is None
+    assert "55 min long" in ingest.estimate_message(55 * 60) and "15 min" in ingest.estimate_message(55 * 60)

@@ -11,9 +11,6 @@ from src.common import VIDEO_EXTS
 load_env()
 
 GRADE_COLOURS = {"Excellent": "#1b7f4c", "Good": "#2f6fb5", "Average": "#b7791f", "Poor": "#b83232"}
-# Tutor criteria that the AI scores when it ran (names as written by rubric.py). A criterion
-# can also say so itself with {"source": "ai"}.
-AI_JUDGED_NAMES = {"Introduction and rapport", "New joiners introduced", "Tone and energy", "Conclusion and homework"}
 STEP_ICONS = {"pending": "⚪", "running": "⏳", "done": "✅", "skipped": "➖", "failed": "⚠️"}
 
 st.set_page_config(page_title="Class Quality Assessor", page_icon="🎓", layout="wide")
@@ -46,6 +43,7 @@ with st.container(border=True):
     use_llm = st.toggle("AI review of short, name-redacted transcript excerpts", value=True,
                         help="Only a few short excerpts with names replaced are sent. No audio, video or images ever leave this server.")
     go = st.button("Assess class", type="primary")
+    st.caption(ingest.estimate_message(None))
 
 
 def _progress_ui():
@@ -75,6 +73,7 @@ if go:
             else:
                 st.warning("Choose a file or paste a link first.")
                 st.stop()
+        st.info(ingest.estimate_message(ingest.probe_duration(ing.path)))
         result = pipeline.assess(ing, use_llm=use_llm, api_key=st.session_state.get("user_key", "").strip(),
                                  progress=_progress_ui())
         st.session_state["result"] = result
@@ -121,9 +120,8 @@ for col, g in zip(st.columns(len(result["gates"])), result["gates"]):
 left, right = st.columns(2)
 with left:
     st.subheader("Tutor delivery")
-    ai_scored = meta.get("grade_basis") == "rules + AI judgement"
     for c in tutor["criteria"]:
-        by_ai = c.get("source") == "ai" or (ai_scored and c["name"] in AI_JUDGED_NAMES)
+        by_ai = c.get("source") == "ai"  # set by rubric.apply_judgements
         with st.container(border=True):
             st.markdown(f"**{c['name']}** · {c['score']}/{c['max']}" + (" · :blue-badge[AI judgement]" if by_ai else ""))
             for e in c["evidence"]:

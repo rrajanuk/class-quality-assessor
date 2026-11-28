@@ -223,3 +223,33 @@ def from_link(url: str, progress: DownloadProgress | None = None) -> Ingested:
     except Exception:
         shutil.rmtree(folder, ignore_errors=True)
         raise IngestError(MSG_BAD_LINK) from None
+
+
+# ---------------------------------------------------------------- length and time estimate
+
+# Measured on a laptop CPU: a 5-minute clip took about 77 s end to end (about 1 minute per 4 of video).
+PROCESSING_SECONDS_PER_VIDEO_SECOND = 0.27
+PROCESSING_FIXED_SECONDS = 10
+
+
+def probe_duration(path: Path) -> float | None:
+    """Length of the video in seconds, read from the file header; None if it cannot be read."""
+    import subprocess
+
+    import imageio_ffmpeg
+    try:
+        out = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-i", str(path)],
+                             capture_output=True, text=True, timeout=30).stderr
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", out)
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else None
+
+
+def estimate_message(duration_s: float | None) -> str:
+    if not duration_s:
+        return "Processing takes roughly 1 minute for every 4 minutes of video."
+    minutes = duration_s / 60
+    wait = (PROCESSING_FIXED_SECONDS + PROCESSING_SECONDS_PER_VIDEO_SECOND * duration_s) / 60
+    return (f"This recording is about {minutes:.0f} min long. Expect roughly {max(1, round(wait))} min to assess it "
+            "(about 1 minute per 4 minutes of video; slower on a busy server).")
