@@ -40,8 +40,6 @@ def to_pdf(result: dict) -> bytes:
     pdf.set_font("Helvetica", "B", 18)
     pdf.cell(0, 10, "Class quality assessment", new_x="LMARGIN", new_y="NEXT")
     meta = result["meta"]
-    if meta.get("stub"):
-        pdf.para("SAMPLE DATA: the analysis engine was not connected; this is not a real assessment.", bold=True)
     pdf.set_font("Helvetica", "B", 14)
     pdf.cell(0, 8, _latin(f"Grade: {result['grade']}  (confidence: {result.get('confidence', '')})"), new_x="LMARGIN", new_y="NEXT")
     pdf.para(result.get("summary", ""))

@@ -29,10 +29,16 @@ def test_review_redacts_validates_and_drops_invented_timestamps(monkeypatch):
             "summary": "ok", "strengths": ["warm start at 00:00:00"],
             "coaching_points": [{"t": "00:00:00", "what_happened": "a", "try_instead": "b"},
                                 {"t": "09:59:59", "what_happened": "invented", "try_instead": "x"}],
-            "reviewer_note": "n", "ai_notes": []}) + "\n```"
+            "reviewer_note": "n",
+            "judgements": {
+                "intro_rapport": {"score": 4, "evidence": [{"t": "00:00:00", "note": "greeted"}, {"t": "09:59:59", "note": "made up"}]},
+                "conclusion": {"score": 5, "evidence": [{"t": "09:59:59", "note": "made up"}]},
+                "energy_warmth": {"score": 9, "evidence": [{"t": "00:00:00", "note": "x"}]},
+                "bogus": {"score": 3, "evidence": [{"t": "00:00:00", "note": "x"}]}}}) + "\n```"
 
     monkeypatch.setattr(explain, "_call_provider", fake)
     out = explain.review(_result(), _segs(), "key")
     assert "zorblat" not in sent["user"].lower()
     assert [p["t"] for p in out["coaching_points"]] == ["00:00:00"]
     assert out["excerpts_sent"] >= 2
+    assert out["judgements"] == {"intro_rapport": {"score": 4, "evidence": [{"t": "00:00:00", "note": "greeted"}]}}

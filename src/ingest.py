@@ -24,8 +24,10 @@ import requests
 
 from src.common import VIDEO_EXTS, WORK_DIR, file_key
 
-MAX_UPLOAD_MB = 1000  # keep in step with server.maxUploadSize in .streamlit/config.toml
+MAX_UPLOAD_MB = 400  # keep in step with server.maxUploadSize in .streamlit/config.toml
+MAX_LINK_MB = 2000  # links stream straight to disk, so they can be larger than uploads
 MAX_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+MAX_LINK_BYTES = MAX_LINK_MB * 1024 * 1024
 INCOMING = WORK_DIR / "incoming"
 CHUNK = 1 << 20
 DRIVE_URL = "https://drive.google.com/uc"
@@ -35,7 +37,8 @@ DownloadProgress = Callable[[int, int], None]  # (bytes so far, total or 0)
 MSG_UNSHARED = ("This Google Drive file is not shared publicly. In Drive, open Share, set General access to "
                 "\"Anyone with the link\", then paste the link again.")
 MSG_BAD_LINK = "That link did not give us a video file. Paste a Google Drive share link or a direct link to a video."
-MSG_TOO_BIG = f"That file is larger than the {MAX_UPLOAD_MB} MB limit for this page."
+MSG_TOO_BIG = f"That file is larger than the {MAX_UPLOAD_MB} MB upload limit. Put it on Google Drive and paste the link instead."
+MSG_LINK_TOO_BIG = f"That file is larger than the {MAX_LINK_MB} MB limit."
 MSG_NOT_VIDEO = "That file does not look like a video. Supported formats: " + ", ".join(sorted(e.lstrip(".") for e in VIDEO_EXTS)) + "."
 
 
@@ -154,14 +157,14 @@ def _is_html(resp: requests.Response) -> bool:
 
 def _save(resp: requests.Response, dest: Path, progress: DownloadProgress | None) -> None:
     total = int(resp.headers.get("content-length") or 0)
-    if total > MAX_BYTES:
-        raise IngestError(MSG_TOO_BIG)
+    if total > MAX_LINK_BYTES:
+        raise IngestError(MSG_LINK_TOO_BIG)
     done = 0
     with dest.open("wb") as out:
         for chunk in resp.iter_content(CHUNK):
             done += len(chunk)
-            if done > MAX_BYTES:
-                raise IngestError(MSG_TOO_BIG)
+            if done > MAX_LINK_BYTES:
+                raise IngestError(MSG_LINK_TOO_BIG)
             out.write(chunk)
             if progress:
                 progress(done, total)

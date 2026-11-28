@@ -3,7 +3,8 @@ writes coaching points and the reviewer note.
 
 Privacy: the model only ever receives short transcript excerpts that went through
 redact.py, plus numbers from the rules-based result. No audio, video or images.
-The grade is never changed here; it always comes from rubric.py.
+This module only returns scores and text; rubric.apply_judgements turns the four
+judgement scores into a grade, so the grading rule stays in one place (rubric.py).
 
 The provider is chosen in one place, `_call_provider`. To switch provider, change
 that function and MODEL below; nothing else in the app knows the vendor.
@@ -22,21 +23,32 @@ HEAD_S, TAIL_S = 300, 300  # opening and closing windows
 QUESTION_WINDOW_S, MAX_QUESTION_STRETCHES = 45, 6
 MAX_CHARS = 7000  # hard cap on transcript text sent per assessment
 
+JUDGED = ("intro_rapport", "new_joiner_welcome", "energy_warmth", "conclusion")
+
 SYSTEM = """You review one online class for children, as a coach for the tutor.
 You are given (1) measurements from an automatic rules-based check and (2) short,
 name-redacted transcript excerpts, each line starting with a [HH:MM:SS] timestamp.
-Judge only what the excerpts show: introduction and rapport, warmth and tone,
-how questions are put to children, and how the class is concluded.
+Judge only what the excerpts show. Score four criteria from 0 to 5 (0 = absent or
+poor, 3 = adequate, 5 = excellent for young learners):
+- intro_rapport: greeting, rapport and a personal opening before teaching starts
+- new_joiner_welcome: new joiners are given time and encouragement to introduce themselves
+- energy_warmth: energetic, pleasant, encouraging tone; specific praise
+- conclusion: a proper wrap-up, homework set, a warm goodbye
+Leave a criterion out if the excerpts contain nothing to judge it on (for example
+no new joiner appears). Each score needs one to three evidence items, each with a
+timestamp that appears in the excerpts and a note saying what happened and why it counts.
 Rules: cite only timestamps that appear in the excerpts; never invent facts, names
-or numbers; do not change the grade; no generic praise or criticism. Each point
-says what happened, when, and why it counts. Transcripts may be imperfect.
+or numbers; no generic praise or criticism. Transcripts may be imperfect.
 Reply with one JSON object and nothing else:
-{"summary": "one sentence",
+{"judgements": {"intro_rapport": {"score": 0, "evidence": [{"t": "HH:MM:SS", "note": "..."}]}, "...": {}},
+ "summary": "one sentence",
  "strengths": ["short, specific, with a timestamp"],
  "coaching_points": [{"t": "HH:MM:SS", "what_happened": "...", "try_instead": "..."}],
- "reviewer_note": "2-3 plain sentences in a reviewer's voice",
- "ai_notes": [{"criterion": "rapport|warmth|introduction|conclusion", "t": "HH:MM:SS", "note": "..."}]}
+ "reviewer_note": "2-3 plain sentences in a reviewer's voice"}
 Give two or three coaching points."""
+
+
+LAST_USAGE: dict = {}  # token counts of the most recent call, for cost reporting
 
 
 class LLMUnavailable(Exception):
@@ -129,6 +141,7 @@ def _call_provider(system: str, user: str, api_key: str, model: str = MODEL) -> 
         raise LLMUnavailable(f"The AI provider returned an error (status {e.status_code}).") from e
     if msg.stop_reason == "refusal":
         raise LLMUnavailable("The AI provider declined to review this excerpt.")
+    LAST_USAGE.update(input_tokens=msg.usage.input_tokens, output_tokens=msg.usage.output_tokens)
     return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
 
 
@@ -156,14 +169,26 @@ def validate(raw: dict, allowed: set[str]) -> dict:
     points = [{"t": _norm_t(p["t"]), "what_happened": str(p.get("what_happened", ""))[:400],
                "try_instead": str(p.get("try_instead", ""))[:400]}
               for p in raw.get("coaching_points", []) if isinstance(p, dict) and _norm_t(p.get("t", "")) in allowed]
-    notes = [{"criterion": str(n.get("criterion", ""))[:20], "t": _norm_t(n["t"]), "note": str(n.get("note", ""))[:300]}
-             for n in raw.get("ai_notes", []) if isinstance(n, dict) and _norm_t(n.get("t", "")) in allowed]
+    judgements = {}
+    raw_j = raw.get("judgements")
+    for key in JUDGED:
+        j = raw_j.get(key) if isinstance(raw_j, dict) else None
+        if not isinstance(j, dict):
+            continue
+        evidence = [{"t": _norm_t(e["t"]), "note": str(e.get("note", ""))[:300]}
+                    for e in j.get("evidence", []) if isinstance(e, dict) and _norm_t(e.get("t", "")) in allowed][:3]
+        try:
+            score = int(round(float(j.get("score"))))
+        except (TypeError, ValueError):
+            continue
+        if evidence and 0 <= score <= 5:  # no valid evidence, no judgement
+            judgements[key] = {"score": score, "evidence": evidence}
     return {
         "summary": str(raw.get("summary", ""))[:300],
         "strengths": [str(s)[:300] for s in raw.get("strengths", []) if isinstance(s, str)][:4],
         "coaching_points": points[:3],
         "reviewer_note": str(raw.get("reviewer_note", ""))[:700],
-        "ai_notes": notes[:6],
+        "judgements": judgements,
     }
 
 

@@ -1,13 +1,12 @@
+# App (session B)
 streamlit>=1.40
 requests
 fpdf2
 anthropic
 pandas
-# Local analysis (Session A)
-faster-whisper>=1.2
+# Analysis engine (session A). ffmpeg ships inside imageio-ffmpeg, so no system install.
+faster-whisper
 opencv-python-headless
 numpy
 av
 imageio-ffmpeg
-# Only for scripts/map_feedback.py
-pypdf

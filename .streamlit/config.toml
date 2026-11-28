@@ -1,5 +1,5 @@
 [server]
-maxUploadSize = 1000
+maxUploadSize = 400
 
 [browser]
 gatherUsageStats = false

@@ -5,9 +5,15 @@ import pandas as pd
 import streamlit as st
 
 from src import ingest, pipeline, report, usage
+from src.env import load_env
 from src.common import VIDEO_EXTS
 
+load_env()
+
 GRADE_COLOURS = {"Excellent": "#1b7f4c", "Good": "#2f6fb5", "Average": "#b7791f", "Poor": "#b83232"}
+# Tutor criteria that the AI scores when it ran (names as written by rubric.py). A criterion
+# can also say so itself with {"source": "ai"}.
+AI_JUDGED_NAMES = {"Introduction and rapport", "New joiners introduced", "Tone and energy", "Conclusion and homework"}
 STEP_ICONS = {"pending": "⚪", "running": "⏳", "done": "✅", "skipped": "➖", "failed": "⚠️"}
 
 st.set_page_config(page_title="Class Quality Assessor", page_icon="🎓", layout="wide")
@@ -32,7 +38,7 @@ with st.container(border=True):
     with tab_up:
         upload = st.file_uploader("Class recording", type=[e.lstrip(".") for e in sorted(VIDEO_EXTS)],
                                   label_visibility="collapsed")
-        st.caption(f"Maximum upload size: {ingest.MAX_UPLOAD_MB} MB")
+        st.caption(f"Maximum upload size: {ingest.MAX_UPLOAD_MB} MB. For larger files, use the \"Paste a link\" tab.")
     with tab_link:
         link = st.text_input("Google Drive share link or direct video link",
                              placeholder="https://drive.google.com/file/d/...")
@@ -87,8 +93,6 @@ if not result:
 # ---------------------------------------------------------------- result
 
 meta, tutor, kids = result["meta"], result["tutor"], result["children"]
-if meta.get("stub"):
-    st.warning("SAMPLE DATA: the analysis engine is not connected yet, so this is not a real assessment.")
 status = meta.get("ai_status")
 if status == "quota_exhausted":
     st.info(usage.LIMIT_MESSAGE)
@@ -102,7 +106,8 @@ c1, c2 = st.columns([1, 3])
 c1.markdown(f"<span class='grade' style='background:{GRADE_COLOURS.get(result['grade'], '#555')}'>{result['grade']}</span>",
             unsafe_allow_html=True)
 c2.markdown(f"**{result['summary']}**")
-c2.caption(f"Duration {meta['duration_s'] // 60} min · confidence {result['confidence']} · layers: {', '.join(meta['layers_used'])}")
+c2.caption(f"Duration {meta['duration_s'] // 60} min · confidence {result['confidence']} · "
+           f"layers: {', '.join(meta['layers_used'])} · grade basis: {meta.get('grade_basis', 'rules only')}")
 m1, m2, m3 = st.columns(3)
 m1.metric("Tutor delivery", f"{tutor['score']}/{tutor['max']}")
 m2.metric("Children's experience (estimate)", f"{kids['score']}/{kids['max']}")
@@ -116,9 +121,11 @@ for col, g in zip(st.columns(len(result["gates"])), result["gates"]):
 left, right = st.columns(2)
 with left:
     st.subheader("Tutor delivery")
+    ai_scored = meta.get("grade_basis") == "rules + AI judgement"
     for c in tutor["criteria"]:
+        by_ai = c.get("source") == "ai" or (ai_scored and c["name"] in AI_JUDGED_NAMES)
         with st.container(border=True):
-            st.markdown(f"**{c['name']}** · {c['score']}/{c['max']}")
+            st.markdown(f"**{c['name']}** · {c['score']}/{c['max']}" + (" · :blue-badge[AI judgement]" if by_ai else ""))
             for e in c["evidence"]:
                 st.markdown(f"`{e['t']}` {e['note']}")
 with right:
@@ -138,18 +145,16 @@ with right:
             for e in c["evidence"]:
                 st.markdown(f"`{e['t']}` {e['note']}")
 
-if result.get("ai_notes"):
-    st.subheader("AI review notes")
-    for n in result["ai_notes"]:
-        st.markdown(f"`{n['t']}` **{n['criterion']}**: {n['note']}")
-
 st.subheader("Three things to coach next")
 for col, p in zip(st.columns(max(1, len(result["coaching_points"]))), result["coaching_points"]):
     col.markdown(f"<div class='card'><b>{p['t']}</b><br>{p['what_happened']}<br><br><i>Try instead:</i> {p['try_instead']}</div>",
                  unsafe_allow_html=True)
 
 st.subheader("Reviewer note")
-st.markdown(f"> {result['reviewer_note']}")
+if result["reviewer_note"]:
+    st.markdown(f"> {result['reviewer_note']}")
+else:
+    st.caption("A written reviewer note comes with the AI review, which did not run for this assessment.")
 
 d1, d2, _ = st.columns([1, 1, 3])
 d1.download_button("Download PDF report", report.to_pdf(result), "class-assessment.pdf", "application/pdf")
