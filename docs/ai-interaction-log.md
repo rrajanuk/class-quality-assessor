@@ -57,3 +57,10 @@ Append only. Each entry: timestamp, session (A or B), the prompt lightly cleaned
 **Prompt:** Decision: camera gate is flag only. A gap over 15 minutes is shown as a warning with its timestamp but does not cap the grade. Rerun rules-only and show the table. Write docs/findings.md with the gate table, the criteria-spread table, the rules-only table and the limitations; leave a section for the rules + AI table. Do not tune thresholds to the AI results.
 **Did:** The camera gate now reports `status: "warning"` and caps nothing. Rules-only accuracy: 7 of 10 exact, 9 of 10 within one grade, worst miss +2 (the sample whose problems are soft qualities). Wrote `docs/findings.md`.
 **Failed / fixed:** I had told the user the sample with no visible face would stay Poor through its face gate; that gate caps at Average, so it now comes out one grade high. Reported, not tuned.
+
+## [B] 2026-11-29: review() made reliable and unanchored; UI follows A's new contract
+Prompt (cleaned): update the UI for tutor max 35, gate `status`/`t`, `judged_by_ai`; fix review(): structured output with one retry, stop sending the rules' grade and scores, add per-level anchors for the four soft criteria from the reviewer criteria in CLAUDE.md.
+- explain.py: the reply is forced through a `submit_review` tool (schema for judgements, summary, strengths, coaching points, reviewer note); one retry if the reply has no usable structured review; plain error after two. Prompt now carries only duration, children talk share and count, and the camera/audio measurements, with no grade, rule scores or pass/fail. Anchors written for 5/4/3/1/0 per criterion, with an explicit "do not hold back marks".
+- UI and PDF read gate `status` (pass/warning/fail/not_judged) and show `t`; "gates passed" counts only `pass`.
+- One live smoke call on a synthetic six-line transcript (no recording data): parsed first time, 2,513 in / 974 out tokens, about $0.0007. Cap raised from 1,400 to 1,800 output tokens for headroom. 24 tests pass.
+- Not measured by me: how many of the 12 recordings parse; that comes from session A's evaluation run.

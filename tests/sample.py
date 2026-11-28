@@ -9,12 +9,12 @@ def sample_result() -> dict:
         "grade": "Good", "confidence": "medium",
         "summary": "a warm, well-paced class where a few children did most of the talking.",
         "gates": [
-            {"name": "Branded background present", "passed": True, "evidence": "Visible in 98% of sampled frames"},
-            {"name": "Tutor camera on throughout", "passed": False, "evidence": "Off from 00:31:40 to 00:34:05"},
-            {"name": "Face visible and well lit", "passed": True, "evidence": "Face found in 96% of frames; brightness 118/255"},
-            {"name": "Audio and video clear", "passed": True, "evidence": "No dropouts longer than 2 s"},
+            {"name": "Branded background present", "passed": True, "status": "pass", "t": "00:00:05", "evidence": "Visible in 98% of sampled frames"},
+            {"name": "Tutor camera on throughout", "passed": True, "status": "warning", "t": "00:31:40", "evidence": "Off from 00:31:40 to 00:34:05"},
+            {"name": "Face visible and well lit", "passed": True, "status": "pass", "t": "00:00:05", "evidence": "Face found in 96% of frames; brightness 118/255"},
+            {"name": "Audio and video clear", "passed": True, "status": "pass", "t": "00:00:05", "evidence": "No dropouts longer than 2 s"},
         ],
-        "tutor": {"score": 21, "max": 30, "criteria": [
+        "tutor": {"score": 24, "max": 35, "criteria": [
             _crit("Introduction and rapport", 4, [("00:00:20", "Greeted the group and asked how everyone was; 2 min before teaching began")]),
             _crit("New joiners introduced", 3, [("00:03:10", "One new joiner invited to introduce themselves")]),
             _crit("Questions by name, everyone included", 3, [("00:12:45", "6 questions put by name; 2 children never named")]),

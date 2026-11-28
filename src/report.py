@@ -33,6 +33,18 @@ class _Pdf(FPDF):
         self.multi_cell(0, 5, _latin(text), new_x="LMARGIN", new_y="NEXT")
 
 
+STATUS_LABEL = {"pass": "PASS", "fail": "FAIL", "warning": "WARNING", "not_judged": "NOT JUDGED"}
+
+
+def gate_status(g: dict) -> str:
+    """Session A's gate status; older results only had the boolean."""
+    return g.get("status") or ("pass" if g.get("passed") else "fail")
+
+
+def gates_passed(gates: list[dict]) -> int:
+    return sum(gate_status(g) == "pass" for g in gates)
+
+
 def to_pdf(result: dict) -> bytes:
     pdf = _Pdf()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -44,14 +56,14 @@ def to_pdf(result: dict) -> bytes:
     pdf.cell(0, 8, _latin(f"Grade: {result['grade']}  (confidence: {result.get('confidence', '')})"), new_x="LMARGIN", new_y="NEXT")
     pdf.para(result.get("summary", ""))
     ch, tu = result["children"], result["tutor"]
-    passed = sum(g["passed"] for g in result["gates"])
+    passed = gates_passed(result["gates"])
     pdf.para(f"Tutor delivery {tu['score']}/{tu['max']}   |   Children's experience {ch['score']}/{ch['max']} (estimate)   |   "
-          f"Compliance gates {passed}/{len(result['gates'])}   |   Duration {meta['duration_s'] // 60} min   |   "
+          f"Compliance gates passed {passed}/{len(result['gates'])}   |   Duration {meta['duration_s'] // 60} min   |   "
           f"Layers: {', '.join(meta['layers_used'])}")
 
     pdf.heading("Compliance gates")
     for g in result["gates"]:
-        pdf.para(f"{'PASS' if g['passed'] else 'FAIL'}  {g['name']}: {g['evidence']}")
+        pdf.para(f"{STATUS_LABEL[gate_status(g)]}  {g['name']} [{g.get('t', '')}]: {g['evidence']}")
 
     pdf.heading("Tutor delivery")
     for c in tu["criteria"]:

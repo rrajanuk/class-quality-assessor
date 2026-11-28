@@ -17,7 +17,7 @@ st.set_page_config(page_title="Class Quality Assessor", page_icon="🎓", layout
 st.markdown("""<style>
 .grade{display:inline-block;padding:.2em .8em;border-radius:.5em;color:#fff;font-size:2.2rem;font-weight:700}
 .card{border:1px solid rgba(128,128,128,.35);border-radius:.6rem;padding:.7rem .9rem;height:100%}
-.pass{border-left:6px solid #1b7f4c}.fail{border-left:6px solid #b83232}
+.pass{border-left:6px solid #1b7f4c}.fail{border-left:6px solid #b83232}.warning{border-left:6px solid #b7791f}.not_judged{border-left:6px solid #888}
 .small{font-size:.85rem;opacity:.8}
 </style>""", unsafe_allow_html=True)
 
@@ -100,7 +100,7 @@ elif status == "failed":
 elif status == "no_key":
     st.info("The AI review is off because no API key is set. The rules-based result is shown.")
 
-passed = sum(g["passed"] for g in result["gates"])
+passed = report.gates_passed(result["gates"])
 c1, c2 = st.columns([1, 3])
 c1.markdown(f"<span class='grade' style='background:{GRADE_COLOURS.get(result['grade'], '#555')}'>{result['grade']}</span>",
             unsafe_allow_html=True)
@@ -113,9 +113,13 @@ m2.metric("Children's experience (estimate)", f"{kids['score']}/{kids['max']}")
 m3.metric("Compliance gates passed", f"{passed}/{len(result['gates'])}")
 
 st.subheader("Compliance")
+GATE_ICON = {"pass": "✔", "fail": "✖", "warning": "⚠", "not_judged": "–"}
 for col, g in zip(st.columns(len(result["gates"])), result["gates"]):
-    col.markdown(f"<div class='card {'pass' if g['passed'] else 'fail'}'><b>{'✔' if g['passed'] else '✖'} {g['name']}</b>"
-                 f"<br><span class='small'>{g['evidence']}</span></div>", unsafe_allow_html=True)
+    gs = report.gate_status(g)
+    col.markdown(f"<div class='card {gs}'><b>{GATE_ICON[gs]} {g['name']}</b>"
+                 f"<br><span class='small'>{report.STATUS_LABEL[gs].capitalize()}"
+                 f"{' at ' + g['t'] if g.get('t') and gs != 'pass' else ''}: {g['evidence']}</span></div>", unsafe_allow_html=True)
+st.caption("A warning is shown for your attention and does not lower the grade. \"Not judged\" means the check could not be made.")
 
 left, right = st.columns(2)
 with left:

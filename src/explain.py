@@ -2,7 +2,7 @@
 writes coaching points and the reviewer note.
 
 Privacy: the model only ever receives short transcript excerpts that went through
-redact.py, plus numbers from the rules-based result. No audio, video or images.
+redact.py, plus a few measurements (no grade or rule scores). No audio, video or images.
 This module only returns scores and text; rubric.apply_judgements turns the four
 judgement scores into a grade, so the grading rule stays in one place (rubric.py).
 
@@ -21,35 +21,79 @@ from src.redact import Redactor, leftovers, redact_segments
 MODEL = os.environ.get("LLM_MODEL", "claude-haiku-5-5")
 HEAD_S, TAIL_S = 300, 300  # opening and closing windows
 QUESTION_WINDOW_S, MAX_QUESTION_STRETCHES = 45, 6
-MAX_OUTPUT_TOKENS = 1400  # the JSON (4 judgements with evidence, 2-3 coaching points, a note) measured about 830
+MAX_OUTPUT_TOKENS = 1800  # the review (4 judgements with evidence, 3 coaching points, a note) measured about 970
 MAX_CHARS = 7000  # hard cap on transcript text sent per assessment
 
 JUDGED = ("intro_rapport", "new_joiner_welcome", "energy_warmth", "conclusion")
 
-SYSTEM = """You review one online class for children, as a coach for the tutor.
-You are given (1) measurements from an automatic rules-based check and (2) short,
-name-redacted transcript excerpts, each line starting with a [HH:MM:SS] timestamp.
-Judge only what the excerpts show. Score four criteria from 0 to 5 (0 = absent or
-poor, 3 = adequate, 5 = excellent for young learners):
-- intro_rapport: greeting, rapport and a personal opening before teaching starts
-- new_joiner_welcome: new joiners are given time and encouragement to introduce themselves
-- energy_warmth: energetic, pleasant, encouraging tone; specific praise
-- conclusion: a proper wrap-up, recap and a warm goodbye. Homework is scored separately by the
-  rules, so do not count it for or against the conclusion
-Leave a criterion out if the excerpts contain nothing to judge it on (for example
-no new joiner appears). Each score needs one to three evidence items, each with a
-timestamp that appears in the excerpts and a note saying what happened and why it counts.
-Rules: cite only timestamps that appear in the excerpts; never invent facts, names
-or numbers; no generic praise or criticism. Transcripts may be imperfect.
-Reply with one JSON object and nothing else:
-{"judgements": {"intro_rapport": {"score": 0, "evidence": [{"t": "HH:MM:SS", "note": "..."}]}, "...": {}},
- "summary": "one sentence",
- "strengths": ["short, specific, with a timestamp"],
- "coaching_points": [{"t": "HH:MM:SS", "what_happened": "...", "try_instead": "..."}],
- "reviewer_note": "2-3 plain sentences in a reviewer's voice"}
-Give two or three coaching points."""
+ANCHORS = {
+    "intro_rapport": ("greeting, rapport and a personal opening before teaching starts", [
+        (5, "greets the children by name and chats with them (how they are, their day) for a few minutes before teaching"),
+        (4, "warm, personal greeting and a short chat, then moves to the lesson"),
+        (3, "a brief hello, then straight to content"),
+        (1, "no greeting or rapport; starts teaching at once"),
+        (0, "no opening at all in the excerpts")]),
+    "new_joiner_welcome": ("new joiners are given time and encouragement to introduce themselves", [
+        (5, "invites each new joiner to introduce themselves, gives them time, responds kindly and includes them afterwards"),
+        (3, "acknowledges the new joiner, but the introduction is rushed or short"),
+        (1, "a new joiner is present but is not given a chance to speak")]),
+    "energy_warmth": ("energetic, pleasant, encouraging tone; specific praise", [
+        (5, "lively, cheerful delivery throughout; praises children specifically, by name, for what they did"),
+        (3, "pleasant and steady, with some praise, but flat in places or only generic (just 'good')"),
+        (1, "flat or rushed; no encouragement; corrections without kindness")]),
+    "conclusion": ("a proper wrap-up: recap of the lesson and a warm goodbye. Homework is scored separately by the rules, so do not count it for or against", [
+        (5, "recaps what was learnt, checks understanding or praises the group, then says a warm, personal goodbye"),
+        (3, "says the class is over and goodbye, with little or no recap"),
+        (1, "the class just stops; no recap and no goodbye"),
+        (0, "the closing excerpt shows no ending")]),
+}
 
 
+def _anchor_text() -> str:
+    lines = []
+    for key, (what, levels) in ANCHORS.items():
+        lines.append(f"- {key}: {what}")
+        lines += [f"    {n} = {text}" for n, text in levels]
+    return "\n".join(lines)
+
+
+SYSTEM = f"""You review one online class for children, as a coach for the tutor.
+You are given a few measurements and short, name-redacted transcript excerpts, each line
+starting with a [HH:MM:SS] timestamp. Judge only what the excerpts show, and call the
+submit_review tool with your review.
+
+Score four criteria from 0 to 5 using these anchors. Use the level that best matches
+what happened; scores between the anchors (2, 4) are fine. A class that does what the 5
+anchor describes deserves a 5. Do not hold back marks to look strict.
+{_anchor_text()}
+Leave a criterion out if the excerpts contain nothing to judge it on (for example no new
+joiner appears). Each score needs one to three evidence items, each with a timestamp that
+appears in the excerpts and a note saying what happened and why it counts.
+Rules: cite only timestamps that appear in the excerpts; never invent facts, names or
+numbers; no generic praise or criticism. Transcripts may be imperfect.
+Give two or three coaching points, a one-sentence summary and a 2-3 sentence reviewer note
+in a reviewer's plain voice."""
+
+_EVIDENCE = {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {
+    "t": {"type": "string", "description": "HH:MM:SS from the excerpts"}, "note": {"type": "string"}},
+    "required": ["t", "note"]}}
+REVIEW_TOOL = {
+    "name": "submit_review",
+    "description": "Submit the review of this class.",
+    "input_schema": {"type": "object", "properties": {
+        "judgements": {"type": "object", "properties": {k: {"type": "object", "properties": {
+            "score": {"type": "integer", "minimum": 0, "maximum": 5}, "evidence": _EVIDENCE},
+            "required": ["score", "evidence"]} for k in ANCHORS}},
+        "summary": {"type": "string"},
+        "strengths": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+        "coaching_points": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {
+            "t": {"type": "string"}, "what_happened": {"type": "string"}, "try_instead": {"type": "string"}},
+            "required": ["t", "what_happened", "try_instead"]}},
+        "reviewer_note": {"type": "string"}},
+        "required": ["judgements", "summary", "coaching_points", "reviewer_note"]},
+}
+
+PARSE_LOG: list[dict] = []  # one entry per unusable reply, for reliability counts
 LAST_USAGE: dict = {}  # token counts of the most recent call, for cost reporting
 
 
@@ -97,17 +141,15 @@ def select_excerpts(segs: list[dict], duration: float) -> list[dict]:
 
 
 def _facts(result: dict) -> str:
-    """Numbers the model may cite, from the rules-based result. No free text from the recording."""
+    """Measurements only: counts, durations and timestamps. No grade, no rule scores, no pass/fail,
+    so the model cannot anchor on the rules' opinion."""
     ch = result.get("children", {})
     facts = {
-        "grade_from_rules": result.get("grade"),
-        "tutor_score": f"{result['tutor']['score']}/{result['tutor']['max']}",
-        "children_score": f"{ch.get('score')}/{ch.get('max')} (estimate)",
+        "duration": hms(result["meta"]["duration_s"]),
         "children_talk_share": ch.get("talk_share"),
         "children_who_spoke": ch.get("distinct_speakers"),
-        "gates": [{"name": g["name"], "passed": g["passed"], "evidence": g["evidence"]} for g in result.get("gates", [])],
-        "tutor_criteria": [{"name": c["name"], "score": c["score"], "max": c["max"]} for c in result["tutor"]["criteria"]],
-        "duration": hms(result["meta"]["duration_s"]),
+        "camera_and_audio_measurements": [{"name": g["name"], "measured": g["evidence"], "t": g.get("t")}
+                                          for g in result.get("gates", [])],
     }
     return json.dumps(facts, ensure_ascii=False)
 
@@ -121,7 +163,13 @@ def build_prompt(result: dict, excerpts: list[dict]) -> str:
 
 # ---------------------------------------------------------------- provider (the only vendor-specific code)
 
-def _call_provider(system: str, user: str, api_key: str, model: str = MODEL) -> str:
+class _Unreadable(LLMUnavailable):
+    """The reply did not contain a usable structured review; worth one retry."""
+
+
+def _call_provider(system: str, user: str, api_key: str, model: str = MODEL) -> dict:
+    """One structured review. The reply is forced through the submit_review tool, so the SDK hands
+    back an object that follows REVIEW_TOOL's schema."""
     try:
         import anthropic
     except ImportError as e:  # pragma: no cover
@@ -130,8 +178,9 @@ def _call_provider(system: str, user: str, api_key: str, model: str = MODEL) -> 
     try:
         msg = client.messages.create(
             model=model, max_tokens=MAX_OUTPUT_TOKENS, system=system,
-            thinking={"type": "disabled"},  # accepted on Haiku 5.5 at effort high or below
+            thinking={"type": "disabled"},  # a forced tool choice needs thinking off
             output_config={"effort": "low"},
+            tools=[REVIEW_TOOL], tool_choice={"type": "tool", "name": REVIEW_TOOL["name"]},
             messages=[{"role": "user", "content": user}],
         )
     except anthropic.AuthenticationError as e:
@@ -142,25 +191,31 @@ def _call_provider(system: str, user: str, api_key: str, model: str = MODEL) -> 
         raise LLMUnavailable("Could not reach the AI provider.") from e
     except anthropic.APIStatusError as e:
         raise LLMUnavailable(f"The AI provider returned an error (status {e.status_code}).") from e
-    if msg.stop_reason == "max_tokens":
-        raise LLMUnavailable("The AI review was cut off before it finished.")
+    LAST_USAGE.update(input_tokens=msg.usage.input_tokens, output_tokens=msg.usage.output_tokens)
     if msg.stop_reason == "refusal":
         raise LLMUnavailable("The AI provider declined to review this excerpt.")
-    LAST_USAGE.update(input_tokens=msg.usage.input_tokens, output_tokens=msg.usage.output_tokens)
-    return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+    for blk in msg.content:
+        if getattr(blk, "type", "") == "tool_use" and blk.name == REVIEW_TOOL["name"] and isinstance(blk.input, dict) and blk.input:
+            return blk.input
+    raise _Unreadable(f"no structured review in the reply (stop reason: {msg.stop_reason})")
+
+
+def _structured(system: str, user: str, api_key: str) -> dict:
+    """Call the provider; retry once if the reply was unusable. Auth, rate and network errors are not retried."""
+    err: Exception | None = None
+    for attempt in (1, 2):
+        try:
+            raw = _call_provider(system, user, api_key)
+            if isinstance(raw, dict) and isinstance(raw.get("judgements"), dict):
+                return raw
+            err = _Unreadable("reply missing judgements")
+        except _Unreadable as e:
+            err = e
+        PARSE_LOG.append({"attempt": attempt, "ok": False})
+    raise LLMUnavailable("The AI review came back in an unreadable form.") from err
 
 
 # ---------------------------------------------------------------- validation
-
-def _json_object(text: str) -> dict:
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        raise LLMUnavailable("The AI review came back in an unreadable form.")
-    try:
-        return json.loads(m.group(0))
-    except json.JSONDecodeError as e:
-        raise LLMUnavailable("The AI review came back in an unreadable form.") from e
-
 
 def _norm_t(t: object) -> str:
     t = str(t).strip()
@@ -209,6 +264,6 @@ def review(result: dict, segments: list[dict], api_key: str, speakers: Redactor 
     if leftovers([prompt], names):  # never send if a known name survived redaction
         raise LLMUnavailable("The AI review was skipped because names could not be fully removed from the text.")
     allowed = {t for ex in excerpts for t, _ in ex["lines"]}
-    out = validate(_json_object(_call_provider(SYSTEM, prompt, api_key)), allowed)
+    out = validate(_structured(SYSTEM, prompt, api_key), allowed)
     out["excerpts_sent"] = len(excerpts)
     return out
