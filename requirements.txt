@@ -1,0 +1,6 @@
+streamlit>=1.40
+requests
+fpdf2
+anthropic
+pandas
+# Session A adds: faster-whisper, opencv-python-headless, numpy

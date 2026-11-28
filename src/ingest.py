@@ -1,0 +1,222 @@
+"""Get one recording onto local disk: an upload or a link, then delete it afterwards.
+
+Links: Google Drive share links (including Drive's large-file confirmation page)
+and direct video URLs. Every failure is an IngestError with a plain sentence for
+the page, never a stack trace.
+
+Cleanup removes only what this module created (the incoming folder and the
+work/cache entry derived from it). Sample recordings in data/ are never touched.
+"""
+from __future__ import annotations
+
+import ipaddress
+import re
+import shutil
+import socket
+import uuid
+from dataclasses import dataclass, field
+from html import unescape
+from pathlib import Path
+from typing import BinaryIO, Callable
+from urllib.parse import urlparse
+
+import requests
+
+from src.common import VIDEO_EXTS, WORK_DIR, file_key
+
+MAX_UPLOAD_MB = 1000  # keep in step with server.maxUploadSize in .streamlit/config.toml
+MAX_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+INCOMING = WORK_DIR / "incoming"
+CHUNK = 1 << 20
+DRIVE_URL = "https://drive.google.com/uc"
+
+DownloadProgress = Callable[[int, int], None]  # (bytes so far, total or 0)
+
+MSG_UNSHARED = ("This Google Drive file is not shared publicly. In Drive, open Share, set General access to "
+                "\"Anyone with the link\", then paste the link again.")
+MSG_BAD_LINK = "That link did not give us a video file. Paste a Google Drive share link or a direct link to a video."
+MSG_TOO_BIG = f"That file is larger than the {MAX_UPLOAD_MB} MB limit for this page."
+MSG_NOT_VIDEO = "That file does not look like a video. Supported formats: " + ", ".join(sorted(e.lstrip(".") for e in VIDEO_EXTS)) + "."
+
+
+class IngestError(Exception):
+    """Message is safe to show to the user as is."""
+
+
+@dataclass
+class Ingested:
+    path: Path
+    folder: Path
+    cache_key: str = field(default="")
+
+    def cleanup(self) -> None:
+        """Delete the recording and everything derived from it."""
+        try:
+            if self.path.exists() and not self.cache_key:
+                self.cache_key = file_key(self.path)
+        except OSError:
+            pass
+        if self.cache_key:
+            shutil.rmtree(WORK_DIR / "cache" / self.cache_key, ignore_errors=True)
+        if INCOMING in self.folder.parents:
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- validation
+
+def _looks_like_video(head: bytes) -> bool:
+    if head[:1] == b"<" or head.lstrip()[:1] == b"<":
+        return False  # an HTML page, not a recording
+    return (head[4:8] == b"ftyp"                       # mp4, mov, m4v
+            or head[:4] == b"\x1a\x45\xdf\xa3"         # mkv, webm
+            or (head[:4] == b"RIFF" and head[8:12] == b"AVI ")
+            or head[4:8] in (b"moov", b"mdat", b"free", b"wide"))
+
+
+def _new_folder() -> Path:
+    folder = INCOMING / uuid.uuid4().hex
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _finish(folder: Path, dest: Path) -> Ingested:
+    with dest.open("rb") as f:
+        head = f.read(64)
+    if not _looks_like_video(head):
+        shutil.rmtree(folder, ignore_errors=True)
+        raise IngestError(MSG_NOT_VIDEO)
+    return Ingested(path=dest, folder=folder, cache_key=file_key(dest))
+
+
+# ---------------------------------------------------------------- upload
+
+def from_upload(name: str, data: BinaryIO) -> Ingested:
+    ext = Path(name).suffix.lower()
+    if ext not in VIDEO_EXTS:
+        raise IngestError(MSG_NOT_VIDEO)
+    folder = _new_folder()
+    dest = folder / f"recording{ext}"
+    total = 0
+    try:
+        with dest.open("wb") as out:
+            while chunk := data.read(CHUNK):
+                total += len(chunk)
+                if total > MAX_BYTES:
+                    raise IngestError(MSG_TOO_BIG)
+                out.write(chunk)
+    except IngestError:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return _finish(folder, dest)
+
+
+# ---------------------------------------------------------------- links
+
+def _check_public_host(url: str) -> None:
+    """Refuse non-http(s) schemes and addresses on our own network."""
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise IngestError(MSG_BAD_LINK)
+    try:
+        infos = socket.getaddrinfo(p.hostname, None)
+    except OSError:
+        raise IngestError("We could not reach that link. Check it and try again.") from None
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            raise IngestError(MSG_BAD_LINK)
+
+
+def drive_file_id(url: str) -> str | None:
+    if "drive.google.com" not in url and "docs.google.com" not in url:
+        return None
+    m = re.search(r"/d/([\w-]{10,})", url) or re.search(r"[?&]id=([\w-]{10,})", url)
+    return m.group(1) if m else ""
+
+
+def _drive_form(html: str) -> tuple[str, dict[str, str]] | None:
+    """Drive's large-file page is a form; read its action and hidden inputs instead of hard-coding a URL."""
+    m = re.search(r'<form[^>]+id="download-form"[^>]*>', html) or re.search(r'<form[^>]+action="[^"]*download[^"]*"[^>]*>', html)
+    if not m:
+        return None
+    action = re.search(r'action="([^"]+)"', m.group(0))
+    if not action:
+        return None
+    start = html.find(m.group(0))
+    body = html[start:html.find("</form>", start)]
+    fields = {unescape(n): unescape(v) for n, v in re.findall(r'<input[^>]+name="([^"]+)"[^>]+value="([^"]*)"', body)}
+    return unescape(action.group(1)), fields
+
+
+def _is_html(resp: requests.Response) -> bool:
+    return "text/html" in resp.headers.get("content-type", "").lower()
+
+
+def _save(resp: requests.Response, dest: Path, progress: DownloadProgress | None) -> None:
+    total = int(resp.headers.get("content-length") or 0)
+    if total > MAX_BYTES:
+        raise IngestError(MSG_TOO_BIG)
+    done = 0
+    with dest.open("wb") as out:
+        for chunk in resp.iter_content(CHUNK):
+            done += len(chunk)
+            if done > MAX_BYTES:
+                raise IngestError(MSG_TOO_BIG)
+            out.write(chunk)
+            if progress:
+                progress(done, total)
+
+
+def _fetch(url: str, session: requests.Session, params: dict | None = None) -> requests.Response:
+    try:
+        return session.get(url, params=params, stream=True, timeout=(10, 60), allow_redirects=True)
+    except requests.RequestException:
+        raise IngestError("We could not download from that link. Check it and try again.") from None
+
+
+def from_link(url: str, progress: DownloadProgress | None = None) -> Ingested:
+    url = url.strip()
+    if not url:
+        raise IngestError("Paste a link first.")
+    _check_public_host(url)
+    file_id = drive_file_id(url)
+    if file_id == "":
+        raise IngestError(MSG_BAD_LINK)
+    folder = _new_folder()
+    dest = folder / "recording.bin"
+    try:
+        with requests.Session() as session:
+            session.headers["User-Agent"] = "Mozilla/5.0 (class-quality-assessor)"
+            if file_id:
+                resp = _fetch(DRIVE_URL, session, {"export": "download", "id": file_id})
+                if resp.status_code in (401, 403, 404):
+                    raise IngestError(MSG_UNSHARED)
+                if _is_html(resp):
+                    html = resp.text[:500_000]
+                    form = _drive_form(html)
+                    if not form:  # sign-in or "request access" page
+                        raise IngestError(MSG_UNSHARED)
+                    resp.close()
+                    action, fields = form
+                    resp = _fetch(action, session, fields)
+                    if _is_html(resp):
+                        raise IngestError(MSG_UNSHARED)
+            else:
+                resp = _fetch(url, session)
+                if resp.status_code >= 400:
+                    raise IngestError(MSG_BAD_LINK)
+                if _is_html(resp):
+                    raise IngestError(MSG_BAD_LINK)
+            _save(resp, dest, progress)
+            resp.close()
+        # Name by content: a recognised video gets a sensible extension from the link, else .mp4.
+        ext = Path(urlparse(url).path).suffix.lower()
+        final = folder / f"recording{ext if ext in VIDEO_EXTS else '.mp4'}"
+        dest.rename(final)
+        return _finish(folder, final)
+    except IngestError:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise IngestError(MSG_BAD_LINK) from None
