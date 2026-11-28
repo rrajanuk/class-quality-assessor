@@ -49,6 +49,15 @@ def test_gates_still_cap_and_bad_input_is_ignored():
     assert odd["grade"] == r["grade"] and odd["meta"]["judged_by_ai"] == []
 
 
+def test_camera_gap_is_a_warning_that_does_not_cap():
+    f = _features()
+    f["visual"]["tutor_gap_longest_s"] = 1200
+    r = score(f)
+    cam = r["gates"][1]
+    assert cam["status"] == "warning" and cam["passed"] and cam["t"] == "00:20:10"
+    assert r["meta"]["gate_cap"] == "Excellent" and "warning" in r["summary"]
+
+
 def _stamps(r: dict) -> list[str]:
     crits = r["tutor"]["criteria"] + r["children"]["criteria"]
     return ([e["t"] for c in crits for e in c["evidence"]] + [p["t"] for p in r["coaching_points"]]

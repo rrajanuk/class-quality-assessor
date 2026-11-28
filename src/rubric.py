@@ -24,7 +24,9 @@ BACKDROP_MIN_SHARE = 0.10      # tutor frames as a share of sampled frames
 BACKDROP_CAP = "Poor"
 CAMERA_MAX_GAP_S = 900         # longest stretch with no tutor frame
 CAMERA_MIN_FACE_SHARE = 0.25   # used instead when there is no backdrop to recognise the tutor by
-CAMERA_CAP = "Poor"
+# Flag only: a stretch without the tutor on screen can also be a child holding the
+# speaker view, so it is shown as a warning with its timestamp and never caps the grade.
+CAMERA_CAP = None
 FACE_MIN_SHARE = 0.50          # share of tutor frames in which a face is found
 LIGHT_MIN_FACE_LUMA = 60.0     # median brightness of the tutor's face region, 0-255
 LIGHT_CAP = "Average"
@@ -76,7 +78,7 @@ def _hits(ev: dict, key: str, lo: float = 0, hi: float = 1e9) -> list[dict]:
 # ---------------------------------------------------------------- gates
 
 def _gates(f: dict) -> tuple[list[dict], str]:
-    """Four gates. status is "pass", "fail" or "not_judged"; only "fail" lowers the cap.
+    """Four gates. status is "pass", "warning", "fail" or "not_judged"; only "fail" lowers the cap.
 
     `passed` stays a plain bool for callers that count it and is True unless the
     gate failed, so read `status` to tell a pass from a gate that was not judged.
@@ -86,12 +88,12 @@ def _gates(f: dict) -> tuple[list[dict], str]:
     cap = "Excellent"
     gates = []
 
-    def gate(name: str, passed: bool | None, evidence: str, fail_cap: str, t: str | None) -> None:
+    def gate(name: str, passed: bool | None, evidence: str, fail_cap: str | None, t: str | None) -> None:
         nonlocal cap
-        status = "not_judged" if passed is None else "pass" if passed else "fail"
-        gates.append({"name": name, "passed": passed is not False, "status": status, "evidence": evidence,
+        status = "not_judged" if passed is None else "pass" if passed else "fail" if fail_cap else "warning"
+        gates.append({"name": name, "passed": status != "fail", "status": status, "evidence": evidence,
                       "t": t or v.get("first_frame") or "00:00:00"})
-        if passed is False and GRADES.index(fail_cap) < GRADES.index(cap):
+        if status == "fail" and GRADES.index(fail_cap) < GRADES.index(cap):
             cap = fail_cap
 
     n, share = v.get("frames", 0), v.get("tutor_frame_share") or 0.0
@@ -315,6 +317,7 @@ def _regrade(r: dict) -> dict:
     margin = min(abs(pct - cut) for cut, _ in GRADE_BANDS[:-1])
     confidence = "low" if margin < 0.025 else "high" if margin >= 0.06 and judged and not unjudged else "medium"
     failed = [g["name"].lower() for g in r["gates"] if not g["passed"]]
+    warned = [g["name"].lower() for g in r["gates"] if g.get("status") == "warning"]
     reliable = children["reliability"] == "estimate"
     r["grade"], r["confidence"] = grade, confidence
     r["summary"] = (f"{grade}: {pct:.0%} of the counted points; tutor delivery {tutor['score']}/{tutor['max']}, "
@@ -322,6 +325,7 @@ def _regrade(r: dict) -> dict:
                     f"({'estimate' if reliable else 'low-reliability estimate'})"
                     + (f"; grade limited to {cap} because of: {', '.join(failed)}" if grade != raw else "")
                     + (f"; compliance issue: {', '.join(failed)}" if failed and grade == raw else "")
+                    + (f"; warning, not counted: {', '.join(warned)}" if warned else "")
                     + (f"; not enough video to judge: {', '.join(unjudged)}" if unjudged else "")
                     + ("; introduction, tone and conclusion judged by the AI review."
                        if judged else "; introduction, tone and conclusion estimated by rules, with no AI review."))

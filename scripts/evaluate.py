@@ -29,7 +29,7 @@ def _row(rec, r: dict) -> tuple[str, int | None]:
     diff = "" if d is None else "ok" if d == 0 else f"{d:+d}"
     crit = " ".join(f"{c['score']}{'*' if c.get('source') == 'ai' else ''}" for c in r["tutor"]["criteria"])
     kids = " ".join(str(c["score"]) for c in r["children"]["criteria"])
-    gates = "".join({"pass": "Y", "fail": "N", "not_judged": "-"}[g["status"]] for g in r["gates"])
+    gates = "".join({"pass": "Y", "fail": "N", "not_judged": "-", "warning": "w"}[g["status"]] for g in r["gates"])
     return (f"{rec.rid:<17} {rec.folder:<13} {rec.label or '-':<9} {r['grade']:<9} {diff:<3} "
             f"{r['meta']['score_share']:.2f}  T {r['tutor']['score']:2d} [{crit}]  "
             f"C {r['children']['score']:2d} [{kids}] {r['children']['reliability']:<8} gates {gates} "

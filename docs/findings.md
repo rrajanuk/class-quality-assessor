@@ -1,0 +1,120 @@
+# Findings from the ten graded samples
+
+Samples are named by batch ID and date only. All measurements were made on this machine;
+no frame was viewed by the AI assistant (layout and backdrop were described in words by a person).
+
+## Dataset
+
+Twelve recordings, 10 h 33 min in total: ten graded (two each of excellent, good, average,
+weak, quality issue) and two ungraded demos. Labels map to four grades: weak and quality
+issue both become Poor.
+
+## Compliance gates
+
+A "tutor frame" is a sampled frame (one every 20 s, first minute skipped) whose speaker view
+shows the academy backdrop, recognised from colour and contrast shares only: mostly near-black,
+some bright unsaturated area, almost no colour, some sharp edges.
+
+| Gate | Rule | If it fails |
+|---|---|---|
+| Branded background present | Backdrop in at least 10% of sampled frames | Grade capped at Poor |
+| Tutor camera on throughout | Longest stretch without a tutor frame under 15 min | Warning only, no cap |
+| Face visible and well lit | Face found in at least 50% of tutor frames, median face brightness at least 60/255 | Capped at Average |
+| Audio and video clear | Speech at least 20 dB above background, speech in at least 15% of the recording | Capped at Average |
+
+With fewer than 12 frames after the first minute the three visual gates report
+"not enough video to judge" and cap nothing.
+
+| Sample | Label | Background | Camera | Face and light | Audio | Measurement behind a fail or warning |
+|---|---|---|---|---|---|---|
+| B472_2026-08-24 | Excellent | pass | pass | pass | pass | |
+| B491_2026-06-29 | Excellent | pass | pass | pass | pass | |
+| B435_2026-07-25 | Good | pass | warning | pass | pass | No tutor frame from 00:27:30 to 00:44:10 (16 min) |
+| B552_2026-09-02 | Good | pass | pass | pass | pass | Face brightness 63, just above the limit of 60 |
+| B435_2026-08-28 | Average | pass | pass | fail | pass | Face in 32% of tutor frames, brightness 24/255 |
+| B516_2026-09-03 | Average | pass | pass | pass | pass | |
+| B482_2026-09-02 | Poor | pass | pass | pass | pass | Longest stretch without a tutor frame 14 min |
+| B558_2026-09-05 | Poor | pass | pass | pass | pass | |
+| B392_2026-09-02 | Poor (quality issue) | fail | pass | pass | pass | Backdrop in 1% of 178 frames |
+| B441_2026-08-26 | Poor (quality issue) | pass | warning | fail | pass | Face in 0% of tutor frames; no tutor frame from 01:09:50 to 01:28:50 (19 min) |
+| demo_english | none | pass | pass | pass | pass | |
+| demo_malayalam | none | pass | pass | pass | pass | |
+
+The background, face and lighting failures match the reviewers' notes for those samples
+(no background; face cannot be seen; sit where there is light).
+
+## Which criteria move with the reviewers' grades
+
+Rule-based scores (1-5) were compared with the grades and the reviewers' one-line notes.
+
+| Criterion | Moves with the grade? | Used how |
+|---|---|---|
+| Introduction and rapport | Yes for most; wrong for B558 and B441, where greeting words are present but the reviewer found no rapport | Counted; replaced by the AI judgement when available |
+| Questions by name, everyone included | Mildly, in the right direction | Counted |
+| Tone and energy | Weakly; praise words and pace do not capture a flat delivery | Counted; replaced by the AI judgement when available |
+| Conclusion | Fairly flat: most classes end with closing words | Counted; replaced by the AI judgement when available |
+| Homework given | Matches the notes in part (given late, mentioned only earlier, or absent) | Counted |
+| How often children spoke | Mildly | Counted at half weight, a quarter when voices cannot be told apart well |
+| New joiners introduced | Flat: wording shows a mention, not whether time was given | Shown, not counted unless the AI judges it |
+| Topic video or activity | No relation | Shown, not counted |
+| Children's talk share, balance of turns, staying involved | Flat or noisy | Shown, not counted |
+
+Flat criteria were dropped from the grade instead of fitting thresholds to ten samples.
+Grade bands on the counted points: Excellent from 80%, Good from 60%, Average from 45%
+(an average of 4, 3 and 2.25 out of 5), so Poor and Average can be reached without a gate.
+
+## Accuracy: rules only
+
+| Sample | Label | Predicted | Share of counted points | Gates (background, camera, face, audio) |
+|---|---|---|---|---|
+| B472_2026-08-24 | Excellent | Excellent | 0.85 | pass, pass, pass, pass |
+| B491_2026-06-29 | Excellent | Excellent | 0.81 | pass, pass, pass, pass |
+| B435_2026-07-25 | Good | Good | 0.60 | pass, warning, pass, pass |
+| B552_2026-09-02 | Good | Excellent (+1) | 0.80 | pass, pass, pass, pass |
+| B435_2026-08-28 | Average | Average | 0.61 | pass, pass, fail, pass |
+| B516_2026-09-03 | Average | Average | 0.57 | pass, pass, pass, pass |
+| B482_2026-09-02 | Poor | Poor | 0.44 | pass, pass, pass, pass |
+| B558_2026-09-05 | Poor | Good (+2) | 0.73 | pass, pass, pass, pass |
+| B392_2026-09-02 | Poor | Poor | 0.66 | fail, pass, pass, pass |
+| B441_2026-08-26 | Poor | Average (+1) | 0.52 | pass, warning, fail, pass |
+
+Exact 7 of 10, within one grade 9 of 10, worst miss +2. Demos: demo_english Good (0.66),
+demo_malayalam Average (0.51).
+
+The misses:
+- **B558 (+2):** the reviewer's complaints are a weak introduction and conclusion, no time for
+  new joiners and low energy. The words are all there, so rules cannot hear the problem. This
+  is the case the AI judgements exist for.
+- **B552 (+1):** exactly on the Excellent boundary; the reviewer wanted a more pleasant
+  interaction, again a soft quality.
+- **B441 (+1):** the tutor's face is never found, which caps the grade at Average; the label
+  is Poor.
+- B435_2026-07-25 is correct but sits exactly on the Good boundary (0.60).
+
+## Accuracy: rules + AI judgements
+
+*To be filled in after the full run of `python -m scripts.evaluate --llm --fresh`.*
+
+## Limitations
+
+- **Ten samples, no fitting.** Thresholds are round numbers set by hand and kept coarse. Three
+  results sit on or within 0.01 of a band edge and are reported with low confidence.
+- **The camera check cannot tell "camera off" from "a child is speaking".** The recording
+  shows the active speaker, so a long stretch without the tutor's backdrop may be a child
+  holding the view. The longest stretch is 16 min in a Good sample and 14 min in the sample
+  whose reviewer said the camera was sometimes off. It is therefore a warning with a
+  timestamp, not a cap.
+- **Children's numbers are estimates.** Tutor and child voices are separated from audio alone.
+  Checked against the platform transcripts' speaker labels, it is 84-95% right per window when
+  the tutor's voice is clearly lower than the children's and near chance otherwise; the result
+  says which case applies. The number of distinct children is under-counted (usually 1-3 found
+  where 4-10 spoke).
+- **Transcription is rough.** Local speech-to-text agrees with the platform transcripts on about
+  62-64% of words, so the rules count robust signals (questions, names, greeting, closing and
+  homework phrases), not exact wording. Phrase lists are English; a class mostly in another
+  language scores lower on wording signals.
+- **Backdrop rule.** Built from a verbal description of one backdrop design; a redesign, or a
+  dark unrelated background with white objects, would mislead it.
+- **Lighting margin.** One Good sample has face brightness 63 against a limit of 60.
+- **Sampling.** One frame every 20 s: events shorter than that are missed.
+- Two reviewer-note dates do not match the recording dates; notes were matched by batch.
