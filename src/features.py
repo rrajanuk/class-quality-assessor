@@ -1,0 +1,532 @@
+"""Stage 3: measurements from frames, audio and transcript. Everything runs locally.
+
+Run from the repo root:  python -m src.features <path>
+`compute_features(video_path, work_dir, progress)` is the entry point the app uses.
+It reads only the recording: no platform transcript, no network.
+Visual and audio measurements are cached per recording; transcript measurements
+are cheap and recomputed each time.
+
+Screen layout assumed (found from face positions and persistent edges across all
+samples, at 1280 px width): while a screen is shared the active speaker's video
+is a 214x120 tile in the top-right corner; otherwise the speaker fills the frame.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from src.common import cache_dir, hms
+from src.extract import extract_audio, extract_frames
+from src.transcribe import read_wav, transcribe
+
+FACE_MODEL = Path(__file__).parent / "assets" / "face_detection_yunet_2023mar.onnx"
+TILE = (1066, 0, 1280, 120)  # x0, y0, x1, y1 at 1280 px frame width
+MIN_FACE = 20  # px; smaller detections are artwork on the shared screen
+BIG_FACE = 90  # px; a face this wide means full-frame speaker view
+
+# Border cells (rows 0-2; columns 0, 1, 4, 5) of a 6x4 mean-colour grid over the
+# speaker video. Two tints of one dark backdrop recur in half the samples; they
+# were learnt from colour statistics only, nobody looked at a frame.
+_BORDER = [(r, c) for r in range(3) for c in (0, 1, 4, 5)]
+_BG_TEMPLATES = np.array([
+    [[25, 22, 33], [36, 33, 44], [43, 40, 51], [16, 13, 24], [35, 32, 43], [42, 39, 50],
+     [57, 54, 65], [17, 14, 25], [25, 22, 33], [48, 45, 56], [54, 51, 59], [16, 13, 22]],
+    [[33, 31, 34], [45, 43, 46], [54, 52, 55], [23, 21, 24], [43, 41, 44], [53, 51, 54],
+     [69, 67, 70], [25, 23, 26], [31, 29, 32], [60, 58, 61], [66, 64, 67], [23, 21, 24]],
+], dtype=np.float32)
+BG_MATCH_DIST = 18.0
+
+
+# ---------------------------------------------------------------- visual
+
+def _grid(img: np.ndarray) -> np.ndarray:
+    g = cv2.resize(img, (6, 4), interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(np.float32)
+    return np.array([g[r, c] for r, c in _BORDER])
+
+
+def _stretches(times: list[float], flags: list[bool], min_len: float) -> list[dict]:
+    """Runs of consecutive flagged samples lasting at least min_len seconds."""
+    out, start = [], None
+    for i, (t, f) in enumerate(zip(times, flags)):
+        if f and start is None:
+            start = t
+        if start is not None and (not f or i == len(times) - 1):
+            end = t
+            if end - start >= min_len:
+                out.append({"from": hms(start), "to": hms(end), "seconds": round(end - start)})
+            start = None
+    return out
+
+
+def visual_features(cdir: Path) -> dict:
+    """Per-frame face, brightness and backdrop numbers for the frames cached in cdir."""
+    out_path = cdir / "visual.json"
+    if out_path.exists():
+        return json.loads(out_path.read_text())
+    fdir = next(cdir.glob("frames_*s"))
+    index = json.loads((fdir / "index.json").read_text())
+    det = cv2.FaceDetectorYN.create(str(FACE_MODEL), "", (1280, 720), 0.6, 0.3, 50)
+    rows: list[dict] = []
+    for f in index["frames"]:
+        img = cv2.imdecode(np.frombuffer((fdir / f["file"]).read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        h, w = img.shape[:2]
+        det.setInputSize((w, h))
+        _, faces = det.detect(img)
+        faces = [] if faces is None else [x for x in faces if x[2] >= MIN_FACE]
+        x0, y0, x1, y1 = TILE
+        tile = img[y0:y1, x0:x1]
+        tile_gray = cv2.cvtColor(tile, cv2.COLOR_BGR2GRAY)
+        in_tile = [x for x in faces if x[0] + x[2] / 2 > x0 and x[1] + x[3] / 2 < y1 + 5]
+        big = [x for x in faces if x[2] >= BIG_FACE]
+        row = {"t": f["t"], "mode": "none", "face_luma": None, "bg_dist": None,
+               "tile_dark": bool(tile_gray.mean() < 60 and tile_gray.std() < 25),
+               "frame_luma": float(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).mean())}
+        pick, region = None, None
+        if in_tile:
+            pick, region, row["mode"] = max(in_tile, key=lambda x: x[2]), tile, "tile"
+        elif big:
+            pick, region, row["mode"] = max(big, key=lambda x: x[2]), img, "full"
+        if pick is not None:
+            fx, fy, fw, fh = (int(max(0, v)) for v in pick[:4])
+            face = cv2.cvtColor(img[fy:fy + fh, fx:fx + fw], cv2.COLOR_BGR2GRAY)
+            row["face_luma"] = float(face.mean()) if face.size else None
+            row["face_w"] = float(pick[2])
+            d = np.abs(_BG_TEMPLATES - _grid(region)[None]).mean(axis=(1, 2))
+            row["bg_dist"] = float(d.min())
+        rows.append(row)
+    out = {"rows": rows}
+    out_path.write_text(json.dumps(out))
+    return out
+
+
+def summarise_visual(vis: dict, tutor_spans: list[tuple[float, float]] | None = None) -> dict:
+    rows = vis["rows"]
+    n = len(rows)
+    if not n:
+        return {}
+    times = [r["t"] for r in rows]
+    face = [r["mode"] != "none" for r in rows]
+    lum = [r["face_luma"] for r in rows if r["face_luma"] is not None]
+    bg = [r["bg_dist"] for r in rows if r["bg_dist"] is not None]
+    dark_no_face = [r["tile_dark"] and r["mode"] == "none" for r in rows]
+    out = {
+        "frames": n,
+        "face_share": round(sum(face) / n, 3),
+        "screen_share_share": round(sum(r["mode"] == "tile" or r["tile_dark"] for r in rows) / n, 3),
+        "full_view_share": round(sum(r["mode"] == "full" for r in rows) / n, 3),
+        "face_luma_median": round(float(np.median(lum)), 1) if lum else None,
+        "face_dim_share": round(float(np.mean(np.array(lum) < 70)), 3) if lum else None,
+        "bg_template_share": round(float(np.mean(np.array(bg) < BG_MATCH_DIST)), 3) if bg else None,
+        "bg_dist_median": round(float(np.median(bg)), 1) if bg else None,
+        "dark_tile_share": round(sum(dark_no_face) / n, 3),
+        "no_face_stretches": _stretches(times, [not f for f in face], 60.0),
+        "dark_tile_stretches": _stretches(times, dark_no_face, 60.0),
+    }
+    out["no_face_longest_s"] = max((s["seconds"] for s in out["no_face_stretches"]), default=0)
+    if tutor_spans:
+        # Only frames taken while the tutor was the one talking (platform transcript).
+        starts = np.array([s for s, _ in tutor_spans])
+        ends = np.array([e for _, e in tutor_spans])
+        sel = [bool(((starts - 1 <= r["t"]) & (r["t"] <= ends + 1)).any()) for r in rows]
+        k = sum(sel)
+        if k:
+            out["tutor_frames"] = k
+            out["tutor_face_share"] = round(sum(f for f, s in zip(face, sel) if s) / k, 3)
+            out["tutor_dark_tile_share"] = round(sum(d for d, s in zip(dark_no_face, sel) if s) / k, 3)
+            tb = [r["bg_dist"] for r, s in zip(rows, sel) if s and r["bg_dist"] is not None]
+            tl = [r["face_luma"] for r, s in zip(rows, sel) if s and r["face_luma"] is not None]
+            out["tutor_bg_template_share"] = round(float(np.mean(np.array(tb) < BG_MATCH_DIST)), 3) if tb else None
+            out["tutor_face_luma_median"] = round(float(np.median(tl)), 1) if tl else None
+    return out
+
+
+# ---------------------------------------------------------------- audio
+
+SR = 16000
+PITCH_WIN = 1024
+PITCH_HOP = 1600  # one pitch estimate per 100 ms
+
+
+def _pitch_track(audio: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Autocorrelation pitch per 100 ms. Returns times, f0 (0 = unvoiced), rms dB."""
+    n = (len(audio) - PITCH_WIN) // PITCH_HOP
+    if n <= 0:
+        return np.zeros(0), np.zeros(0), np.zeros(0)
+    lo, hi = SR // 500, SR // 75
+    win = np.hanning(PITCH_WIN).astype(np.float32)
+    f0 = np.zeros(n, dtype=np.float32)
+    db = np.zeros(n, dtype=np.float32)
+    for b in range(0, n, 4096):
+        idx = np.arange(b, min(n, b + 4096))
+        frames = np.stack([audio[i * PITCH_HOP: i * PITCH_HOP + PITCH_WIN] for i in idx])
+        db[idx] = 20 * np.log10(np.sqrt((frames ** 2).mean(axis=1)) + 1e-6)
+        frames = (frames - frames.mean(axis=1, keepdims=True)) * win
+        spec = np.fft.rfft(frames, 2 * PITCH_WIN, axis=1)
+        ac = np.fft.irfft(spec * np.conj(spec), axis=1)[:, :hi + 1]
+        peak = ac[:, lo:hi + 1].argmax(axis=1) + lo
+        strength = ac[np.arange(len(idx)), peak] / (ac[:, 0] + 1e-9)
+        f0[idx] = np.where(strength > 0.45, SR / peak, 0.0)
+    return np.arange(n) * PITCH_HOP / SR, f0, db
+
+
+def audio_track(cdir: Path) -> dict:
+    """Speech regions (Silero VAD) and a 100 ms pitch/energy track, cached as .npz."""
+    out_path = cdir / "audio_track.npz"
+    if out_path.exists():
+        z = np.load(out_path)
+        return {k: z[k] for k in z.files}
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    audio = read_wav(cdir / "audio16k.wav")
+    spans = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=500))
+    speech = np.array([[s["start"] / SR, s["end"] / SR] for s in spans], dtype=np.float32).reshape(-1, 2)
+    t, f0, db = _pitch_track(audio)
+    out = {"speech": speech, "t": t.astype(np.float32), "f0": f0, "db": db,
+           "duration": np.array(len(audio) / SR), "clip_share": np.array(float((np.abs(audio) > 0.99).mean()))}
+    np.savez_compressed(out_path, **out)
+    return out
+
+
+def _in_spans(t: np.ndarray, spans: np.ndarray) -> np.ndarray:
+    if len(spans) == 0:
+        return np.zeros(len(t), dtype=bool)
+    i = np.searchsorted(spans[:, 0], t, side="right") - 1
+    return (i >= 0) & (t <= spans[np.clip(i, 0, len(spans) - 1), 1])
+
+
+def _voice_stats(f0: np.ndarray, db: np.ndarray, prefix: str) -> dict:
+    voiced = f0[f0 > 0]
+    if len(voiced) < 50:
+        return {}
+    semis = 12 * np.log2(voiced / np.median(voiced))
+    return {
+        f"{prefix}pitch_median_hz": round(float(np.median(voiced)), 1),
+        f"{prefix}pitch_sd_semitones": round(float(semis.std()), 2),
+        f"{prefix}pitch_range_semitones": round(float(np.percentile(semis, 95) - np.percentile(semis, 5)), 2),
+        f"{prefix}energy_sd_db": round(float(db.std()), 2),
+    }
+
+
+def summarise_audio(track: dict, tutor_spans: list[tuple[float, float]] | None = None) -> dict:
+    dur = float(track["duration"])
+    speech, t, f0, db = track["speech"], track["t"], track["f0"], track["db"]
+    speech_s = float((speech[:, 1] - speech[:, 0]).sum()) if len(speech) else 0.0
+    gaps = speech[1:, 0] - speech[:-1, 1] if len(speech) > 1 else np.zeros(0)
+    in_speech = _in_spans(t, speech)
+    noise = float(np.percentile(db[~in_speech], 50)) if (~in_speech).sum() > 20 else float(db.min())
+    level = float(np.percentile(db[in_speech], 50)) if in_speech.sum() > 20 else noise
+    out = {
+        "speech_share": round(speech_s / dur, 3),
+        "silence_share": round(1 - speech_s / dur, 3),
+        "long_silences": int((gaps >= 10).sum()),
+        "long_silence_s": round(float(gaps[gaps >= 10].sum())),
+        "longest_silence_s": round(float(gaps.max())) if len(gaps) else 0,
+        "speech_level_db": round(level, 1),
+        "noise_floor_db": round(noise, 1),
+        "snr_db": round(level - noise, 1),
+        "clip_share": round(float(track["clip_share"]), 5),
+    }
+    out.update(_voice_stats(f0[in_speech], db[in_speech], "all_"))
+    if tutor_spans:
+        sel = _in_spans(t, np.array(tutor_spans, dtype=np.float32)) & in_speech
+        out.update(_voice_stats(f0[sel], db[sel], "tutor_"))
+        tutor_s = sum(e - s for s, e in tutor_spans)
+        out["tutor_talk_share_of_class"] = round(tutor_s / dur, 3)
+    return out
+
+
+# ---------------------------------------------------------------- transcript
+
+RX = {
+    "greeting": r"\b(good (morning|afternoon|evening)|hello|hi (everyone|all|guys|kids|dear)|welcome)\b",
+    "rapport": r"\b(how are you|how was (your|the) (day|school|week|weekend|holiday|vacation|exam)|how is (your|the) (day|school)"
+               r"|had your (food|dinner|lunch|breakfast)|what did you (do|eat|have)|did you (eat|have (your )?(food|dinner|lunch|breakfast))"
+               r"|how('s| is) (everyone|everybody)|are you (all )?(fine|good|ready|excited|happy)|what('s| is) (special|new)"
+               r"|nice to (meet|see) you|introduce (yourself|yourselves)|which (class|grade|school|standard)|where are you from"
+               r"|what('s| is) your name|tell me your name|your hobb)",
+    "teach_start": r"\b(last class|previous class|last session|previous session|last week|revis|recap|today('s| we| i| our)"
+                   r"|topic|let's (start|begin)|let us (start|begin)|share (my|the) screen|see (my|the) screen|screen (is )?visible)",
+    "praise": r"\b(very good|good job|great job|well done|excellent|superb?|brilliant|awesome|fantastic|wonderful|perfect"
+              r"|good (try|attempt|answer|thinking|move|boy|girl|one)|nice (try|move|one|answer)|correct|exactly|that's right"
+              r"|clap|amazing|great|proud of you)\b",
+    "homework": r"\b(home ?work|assignment|worksheet|practice (it|this|these|at home|puzzles)|i('ll| will) (send|share|post|give)"
+                r"|sen[dt] (it |you |that )?(in|to|on) (the )?(group|whatsapp)|in the group)\b",
+    "wrapup": r"\b(bye|good ?night|see you|next class|next session|take care|thank you (all|everyone|so much|children|kids)"
+              r"|that's (all|it) for today|any (doubts?|questions?)|what (did|have) (we|you) learn|today we (learn|saw|studied|discussed))",
+    "new_joiner": r"\b(new (student|joiner|joinee|friend|member|kid|child|admission)|joined (new|today)|first (class|day|session)"
+                  r"|introduce (yourself|yourselves|your ?self)|self[- ]intro)",
+    "encourage_try": r"\b(try|think|take your time|no problem|don't worry|it's okay|you can do)\b",
+    "activity": r"\b(puzzles?|quiz|game|activity|video|let's play|your turn|who (can|will) (solve|tell|find)|story)\b",
+}
+RX = {k: re.compile(v, re.I) for k, v in RX.items()}
+_WORD = re.compile(r"[A-Za-z][A-Za-z']+")
+
+# Capitalised words that are ordinary class vocabulary, not a child's name.
+KEEP = set("""
+i i'm i'll i've i'd ok okay yes no yeah hello hi hey bye thank thanks please sorry good very nice great
+excellent super superb correct right wrong well done now so and but then next today tomorrow yesterday
+monday tuesday wednesday thursday friday saturday sunday english hindi malayalam tamil kannada telugu
+chess king queen rook bishop knight pawn pawns check checkmate mate stalemate castle castling board
+white black square squares file rank diagonal capture move moves piece pieces opening endgame puzzle
+puzzles homework class teacher sir ma'am mam madam miss everyone all children kids guys dear
+what where when why who which how can could do does did is are was were will would shall should
+the a an this that these those it he she we you they my your our his her their me us him them
+let let's see look tell say wait come go one two three four five six seven eight nine ten
+if in on at to from for of with as by or not also here there up down out because just only
+google zoom whatsapp youtube india indian god
+""".split())
+
+
+def name_tokens(display_name: str) -> list[str]:
+    """Alphabetic tokens of a display name that are long enough to be a name."""
+    return [t.lower() for t in _WORD.findall(display_name) if len(t) >= 3 and t.lower() not in KEEP]
+
+
+_WH = re.compile(r"^(what|where|when|why|who|which|how|can|could|do|does|did|is|are|will|shall|should|have|has)\b", re.I)
+
+
+def _hits(segs: list[dict], key: str, t0: float = 0.0, t1: float = 1e9) -> list[dict]:
+    return [s for s in segs if t0 <= s["start"] < t1 and RX[key].search(s["text"])]
+
+
+def _is_question(text: str) -> bool:
+    return "?" in text
+
+
+def _capitalised_names(segs: list[dict], min_count: int = 3) -> dict[str, int]:
+    """Fallback when no speaker list exists: repeated capitalised mid-sentence words."""
+    counts: dict[str, int] = {}
+    for s in segs:
+        text = s["text"]
+        for m in _WORD.finditer(text):
+            w = m.group(0)
+            if not w[0].isupper() or w.lower() in KEEP or len(w) < 3:
+                continue
+            prev = text[:m.start()].rstrip()
+            if prev and prev[-1] not in ".?!…":
+                counts[w.lower()] = counts.get(w.lower(), 0) + 1
+    return {k: v for k, v in counts.items() if v >= min_count}
+
+
+def tutor_of(segs: list[dict]) -> str:
+    """The speaker with the most talk time is taken to be the tutor."""
+    total: dict[str, float] = {}
+    for s in segs:
+        if s.get("speaker"):
+            total[s["speaker"]] = total.get(s["speaker"], 0.0) + s["end"] - s["start"]
+    return max(total, key=total.get) if total else ""
+
+
+def transcript_features(segs: list[dict], duration: float) -> dict:
+    segs = [s for s in segs if s["text"].strip()]
+    if not segs:
+        return {"segments": 0}
+    has_speakers = any(s.get("speaker") for s in segs)
+    tutor = tutor_of(segs) if has_speakers else ""
+    tsegs = [s for s in segs if s.get("speaker") == tutor] if has_speakers else segs
+    csegs = [s for s in segs if s.get("speaker") not in ("", tutor)] if has_speakers else []
+    first, last = segs[0]["start"], segs[-1]["end"]
+    minutes = max(1e-6, (last - first) / 60)
+
+    teach = next((s for s in tsegs if RX["teach_start"].search(s["text"])), None)
+    teach_t = teach["start"] if teach else first
+    open_end = min(teach_t, first + 600)
+    last5 = last - 300
+    rapport_open = _hits(tsegs, "rapport", first, max(open_end, first + 1))
+    questions = [s for s in tsegs if _is_question(s["text"])]
+    praise = _hits(tsegs, "praise")
+    hw_last5, wrap_last5 = _hits(tsegs, "homework", last5), _hits(tsegs, "wrapup", last5)
+    hw_any = _hits(tsegs, "homework")
+    words = lambda ss: sum(len(_WORD.findall(s["text"])) for s in ss)  # noqa: E731
+
+    out = {
+        "segments": len(segs),
+        "has_speakers": has_speakers,
+        "first_speech": hms(first),
+        "last_speech": hms(last),
+        "start_delay_s": round(first),
+        "teach_start": hms(teach_t),
+        "opening_s": round(teach_t - first),
+        "greetings_first5": len(_hits(tsegs, "greeting", first, first + 300)),
+        "rapport_in_opening": len(rapport_open),
+        "rapport_first5": len(_hits(tsegs, "rapport", first, first + 300)),
+        "rapport_total": len(_hits(tsegs, "rapport")),
+        "rapport_times": [hms(s["start"]) for s in _hits(tsegs, "rapport")[:8]],
+        "questions": len(questions),
+        "questions_per_min": round(len(questions) / minutes, 2),
+        "praise": len(praise),
+        "praise_per_10min": round(len(praise) / minutes * 10, 1),
+        "encourage_per_10min": round(len(_hits(tsegs, "encourage_try")) / minutes * 10, 1),
+        "homework_last5": len(hw_last5),
+        "homework_any": len(hw_any),
+        "homework_times": [hms(s["start"]) for s in hw_any[-5:]],
+        "wrapup_last5": len(wrap_last5),
+        "wrapup_times": [hms(s["start"]) for s in wrap_last5[-5:]],
+        "new_joiner_mentions": len(_hits(tsegs, "new_joiner")),
+        "new_joiner_times": [hms(s["start"]) for s in _hits(tsegs, "new_joiner")[:5]],
+        "words": words(segs),
+        "words_per_min": round(words(segs) / minutes, 1),
+    }
+    cap = _capitalised_names(tsegs)
+    out["names_capitalised"] = len(cap)
+    out["name_calls_capitalised"] = sum(cap.values())
+
+    if has_speakers:
+        total = sum(s["end"] - s["start"] for s in segs)
+        t_dur = sum(s["end"] - s["start"] for s in tsegs)
+        c_dur = total - t_dur
+        child_tokens: dict[str, str] = {}
+        turns: dict[str, int] = {}
+        for s in csegs:
+            turns[s["speaker"]] = turns.get(s["speaker"], 0) + 1
+            for tok in name_tokens(s["speaker"]):
+                child_tokens.setdefault(tok, s["speaker"])
+        addressed: dict[str, int] = {}
+        named_q = 0
+        for i, s in enumerate(tsegs):
+            toks = {w.lower() for w in _WORD.findall(s["text"])}
+            hit = {child_tokens[t] for t in toks & child_tokens.keys()}
+            for sp in hit:
+                addressed[sp] = addressed.get(sp, 0) + 1
+            if hit:
+                nxt = tsegs[i + 1] if i + 1 < len(tsegs) else None
+                if _is_question(s["text"]) or (nxt and nxt["start"] - s["end"] < 5 and _is_question(nxt["text"])):
+                    named_q += 1
+        active = {k: v for k, v in turns.items() if v >= 3}
+        counts = sorted(turns.values(), reverse=True)
+        mid = (first + last) / 2
+        c1 = [s for s in csegs if s["start"] < mid]
+        c2 = [s for s in csegs if s["start"] >= mid]
+        out.update({
+            "speakers": len(turns) + 1,
+            "tutor_talk_share": round(t_dur / total, 3),
+            "child_talk_share": round(c_dur / total, 3),
+            "tutor_talk_share_of_class": round(t_dur / duration, 3),
+            "tutor_words_per_min": round(words(tsegs) / max(1e-6, t_dur / 60), 1),
+            "child_speakers": len(turns),
+            "child_speakers_active": len(active),
+            "child_turns": len(csegs),
+            "child_turns_per_min": round(len(csegs) / minutes, 2),
+            "top_child_turn_share": round(counts[0] / len(csegs), 3) if csegs else None,
+            "top2_child_turn_share": round(sum(counts[:2]) / len(csegs), 3) if csegs else None,
+            "min_active_child_turns": min(active.values()) if active else 0,
+            "child_words_per_turn": round(words(csegs) / len(csegs), 2) if csegs else None,
+            "child_words_per_turn_h1": round(words(c1) / len(c1), 2) if c1 else None,
+            "child_words_per_turn_h2": round(words(c2) / len(c2), 2) if c2 else None,
+            "child_turns_h1": len(c1),
+            "child_turns_h2": len(c2),
+            "children_named_by_tutor": len(addressed),
+            "name_calls": sum(addressed.values()),
+            "named_questions": named_q,
+            "children_never_named": len([k for k in active if k not in addressed]),
+        })
+    return out
+
+
+# ---------------------------------------------------------------- entry point
+
+def tutor_spans_from(segs: list[dict]) -> list[tuple[float, float]]:
+    tutor = tutor_of(segs)
+    return [(s["start"], s["end"]) for s in segs if tutor and s.get("speaker") == tutor]
+
+
+def _evidence(segs: list[dict]) -> dict:
+    """Timestamps and the matched generic phrase (never free transcript text) per signal."""
+    out: dict[str, list[dict]] = {}
+    for key, rx in RX.items():
+        hits = []
+        for s in segs:
+            m = rx.search(s["text"])
+            if m:
+                hits.append({"t": hms(s["start"]), "s": round(s["start"]), "phrase": m.group(0).lower()})
+        out[key] = hits
+    out["question"] = [{"t": hms(s["start"]), "s": round(s["start"])} for s in segs if _is_question(s["text"])]
+    return out
+
+
+def _label_segments(segs: list[dict], windows: list) -> list[dict]:
+    """Tag each transcript segment TUTOR or CHILD by which kind of window fills more of it."""
+    if not windows:
+        return [{**s, "who": "TUTOR"} for s in segs]
+    w = np.array([(a, b, c) for a, b, c in windows], dtype=np.float32)
+    out = []
+    for s in segs:
+        ov = np.clip(np.minimum(w[:, 1], s["end"]) - np.maximum(w[:, 0], s["start"]), 0, None)
+        child = float((ov * w[:, 2]).sum())
+        out.append({**s, "who": "CHILD" if child > ov.sum() - child else "TUTOR"})
+    return out
+
+
+def _child_trend(labelled: list[dict]) -> dict:
+    """Do the children say as much in the second half as in the first?"""
+    kids = [s for s in labelled if s["who"] == "CHILD"]
+    if len(kids) < 6:
+        return {}
+    mid = (labelled[0]["start"] + labelled[-1]["end"]) / 2
+    h1 = [s for s in kids if s["start"] < mid]
+    h2 = [s for s in kids if s["start"] >= mid]
+    return {"child_segments_h1": len(h1), "child_segments_h2": len(h2),
+            "child_seconds_h1": round(sum(s["end"] - s["start"] for s in h1)),
+            "child_seconds_h2": round(sum(s["end"] - s["start"] for s in h2))}
+
+
+def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
+    """Recording -> measurements. progress(step, state, detail) with steps audio/transcript/video."""
+    from src.speakers import separate
+
+    say = progress or (lambda *a, **k: None)
+    video = Path(video_path)
+    cdir = cache_dir(video, work_dir)
+
+    say("audio", "running", "")
+    wav = extract_audio(video, cdir)
+    track = audio_track(cdir)
+    duration = float(track["duration"])
+    say("audio", "done", f"{hms(duration)} of audio")
+
+    say("transcript", "running", "")
+    stt = transcribe(video, work_dir=work_dir)
+    segs = [s for s in stt["segments"] if s["text"].strip()]
+    say("transcript", "done", f"{len(segs)} segments, language {stt['language']}")
+
+    say("video", "running", "")
+    extract_frames(video, out_dir=cdir)
+    visual = summarise_visual(visual_features(cdir))
+    say("video", "done", f"{visual.get('frames', 0)} frames checked")
+
+    sp_path = cdir / "speakers.json"
+    if sp_path.exists():
+        sp = json.loads(sp_path.read_text())
+    else:
+        sp = separate(read_wav(wav), track)
+        sp_path.write_text(json.dumps(sp))
+    labelled = _label_segments(segs, sp["windows"])
+    reliable = sp["reliability"] == "estimate"
+    tutor_spans = [tuple(x) for x in sp["tutor_spans"]] if reliable else None
+    children = {k: sp[k] for k in ("talk_share", "distinct_speakers", "turn_distribution", "child_turns",
+                                    "reliability", "separation", "pitch_gap_semitones")}
+    children.update(_child_trend(labelled))
+    turns = sorted((d["turns"] for d in sp["turn_distribution"]), reverse=True)
+    children["top_two_turn_share"] = round(sum(turns[:2]) / sum(turns), 2) if sum(turns) else None
+
+    # Wording signals are counted over all speech: speaker labels are too rough to
+    # filter by, and greetings, praise and homework phrases are the tutor's anyway.
+    transcript = transcript_features([{**s, "speaker": ""} for s in segs], duration)
+    transcript["evidence"] = _evidence(segs)
+    return {
+        "meta": {"duration_s": round(duration), "language": stt["language"],
+                 "language_share": stt["language_share"], "stt_model": stt["model"], "segments": len(segs)},
+        "visual": visual,
+        "audio": summarise_audio(track, tutor_spans),
+        "transcript": transcript,
+        "children": children,
+    }
+
+
+if __name__ == "__main__":
+    from src.common import WORK_DIR
+    print(json.dumps(compute_features(sys.argv[1], str(WORK_DIR)), indent=1))

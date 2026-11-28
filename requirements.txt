@@ -3,4 +3,11 @@ requests
 fpdf2
 anthropic
 pandas
-# Session A adds: faster-whisper, opencv-python-headless, numpy
+# Local analysis (Session A)
+faster-whisper>=1.2
+opencv-python-headless
+numpy
+av
+imageio-ffmpeg
+# Only for scripts/map_feedback.py
+pypdf

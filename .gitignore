@@ -1,0 +1,45 @@
+# Confidential: recordings and anything derived from them
+data/
+work/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Model and tool caches
+.cache/
+models/
+*.pt
+*.onnx
+*.bin
+
+# Media, wherever it lands
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.wav
+*.mp3
+*.m4a
+*.vtt
+*.srt
+
+# Editor / OS
+.vscode/
+.idea/
+.streamlit/secrets.toml
+Thumbs.db
+.DS_Store
+
+# The small face-detection model ships with the app
+!src/assets/*.onnx
