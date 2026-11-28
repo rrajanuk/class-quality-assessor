@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 
 from src.common import WORK_DIR, cache_dir, find_recordings, hms
+from src.extract import FRAMES_DIR
 from src.features import TILE, visual_features
 
 W, H = 320, 180
@@ -36,7 +37,7 @@ def main() -> None:
     strips = []
     for n, rec in enumerate(find_recordings()):
         cdir = cache_dir(rec.path)
-        fdir = next(cdir.glob("frames_*s"))
+        fdir = cdir / FRAMES_DIR
         files = [f["file"] for f in json.loads((fdir / "index.json").read_text())["frames"]]
         rows = list(zip(visual_features(cdir)["rows"], files))
         faces = _pick([r for r in rows if r[0]["mode"] != "none"], 6)

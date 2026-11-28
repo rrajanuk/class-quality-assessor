@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from src.common import WORK_DIR, cache_dir, find_recordings
+from src.extract import FRAMES_DIR
 from src.features import TILE
 
 
@@ -32,7 +33,7 @@ def main() -> None:
     out = {}
     for rec in find_recordings():
         cdir = cache_dir(rec.path)
-        fdir = next(cdir.glob("frames_*s"))
+        fdir = cdir / FRAMES_DIR
         rows = []
         for f in json.loads((fdir / "index.json").read_text())["frames"]:
             img = cv2.imdecode(np.frombuffer((fdir / f["file"]).read_bytes(), np.uint8), cv2.IMREAD_COLOR)

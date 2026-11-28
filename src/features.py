@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 
 from src.common import cache_dir, hms
-from src.extract import extract_audio, extract_frames
+from src.extract import FRAMES_DIR, extract_audio, extract_frames
 from src.transcribe import read_wav, transcribe
 
 FACE_MODEL = Path(__file__).parent / "assets" / "face_detection_yunet_2023mar.onnx"
@@ -77,10 +77,10 @@ def _stretches(times: list[float], flags: list[bool], min_len: float) -> list[di
 
 def visual_features(cdir: Path) -> dict:
     """Per-frame face, brightness and backdrop numbers for the frames cached in cdir."""
-    out_path = cdir / "visual_v2.json"
+    out_path = cdir / "visual_v3.json"
     if out_path.exists():
         return json.loads(out_path.read_text())
-    fdir = next(cdir.glob("frames_*s"))
+    fdir = cdir / FRAMES_DIR
     index = json.loads((fdir / "index.json").read_text())
     det = cv2.FaceDetectorYN.create(str(FACE_MODEL), "", (1280, 720), 0.6, 0.3, 50)
     rows: list[dict] = []
@@ -132,6 +132,7 @@ def summarise_visual(vis: dict, tutor_spans: list[tuple[float, float]] | None = 
     lum = [r["face_luma"] for r, tf in zip(rows, tutor_face) if tf and r["face_luma"] is not None]
     any_lum = [r["face_luma"] for r in rows if r["face_luma"] is not None]
     k = sum(tutor)
+    first_where = lambda flags: next((hms(t) for t, f in zip(times, flags) if f), None)  # noqa: E731
     tt = [t for t, f in zip(times, tutor) if f]
     gaps = [(b - a, a, b) for a, b in zip([times[0]] + tt, tt + [times[-1]])]
     longest = max(gaps) if gaps else (0.0, 0.0, 0.0)
@@ -149,6 +150,11 @@ def summarise_visual(vis: dict, tutor_spans: list[tuple[float, float]] | None = 
         "tutor_gap_from": hms(longest[1]), "tutor_gap_to": hms(longest[2]),
         "tutor_gaps_over_5min": sum(g[0] >= 300 for g in gaps),
         "first_tutor_frame": hms(tt[0]) if tt else None,
+        # Example moments for the evidence lines.
+        "first_frame": hms(times[0]),
+        "other_background_at": first_where([f and not t for f, t in zip(face, tutor)]),
+        "tutor_no_face_at": first_where([t and not tf for t, tf in zip(tutor, tutor_face)]),
+        "tutor_dim_face_at": first_where([tf and (r["face_luma"] or 255) < 70 for tf, r in zip(tutor_face, rows)]),
         "full_view_share": round(sum(r["mode"] == "full" for r in rows) / n, 3),
         "blank_tile_share": round(sum(r["tile_dark"] and r["mode"] == "none" and r["backdrop"] is None for r in rows) / n, 3),
     }
@@ -243,6 +249,7 @@ def summarise_audio(track: dict, tutor_spans: list[tuple[float, float]] | None =
         "long_silences": int((gaps >= 10).sum()),
         "long_silence_s": round(float(gaps[gaps >= 10].sum())),
         "longest_silence_s": round(float(gaps.max())) if len(gaps) else 0,
+        "longest_silence_from": hms(float(speech[int(gaps.argmax()), 1])) if len(gaps) else None,
         "speech_level_db": round(level, 1),
         "noise_floor_db": round(noise, 1),
         "snr_db": round(level - noise, 1),
@@ -492,6 +499,19 @@ def _child_trend(labelled: list[dict]) -> dict:
             "child_seconds_h2": round(sum(s["end"] - s["start"] for s in h2))}
 
 
+def _child_evidence(spans: list) -> dict:
+    """Moments to point at: the first and longest child turn, and the longest stretch with no child."""
+    spans = sorted((float(x[0]), float(x[1])) for x in spans)
+    if not spans:
+        return {}
+    longest = max(spans, key=lambda x: x[1] - x[0])
+    out = {"first_t": hms(spans[0][0]), "longest_turn_t": hms(longest[0]), "longest_turn_s": round(longest[1] - longest[0])}
+    quiet = max(((b[0] - a[1], a[1], b[0]) for a, b in zip(spans, spans[1:])), default=None)
+    if quiet:
+        out.update(quiet_s=round(quiet[0]), quiet_from=hms(quiet[1]), quiet_to=hms(quiet[2]))
+    return out
+
+
 def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
     """Recording -> measurements. progress(step, state, detail) with steps audio/transcript/video."""
     from src.speakers import separate
@@ -529,6 +549,7 @@ def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
     children = {k: sp[k] for k in ("talk_share", "distinct_speakers", "turn_distribution", "child_turns",
                                     "reliability", "separation", "pitch_gap_semitones")}
     children.update(_child_trend(labelled))
+    children["evidence"] = _child_evidence(sp.get("child_spans") or [])
     turns = sorted((d["turns"] for d in sp["turn_distribution"]), reverse=True)
     children["top_two_turn_share"] = round(sum(turns[:2]) / sum(turns), 2) if sum(turns) else None
 

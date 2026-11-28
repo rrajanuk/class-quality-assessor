@@ -14,7 +14,7 @@ def main() -> None:
     for r in find_recordings():
         c = cache_dir(r.path)
         gates, cap = _gates({"visual": summarise_visual(visual_features(c)), "audio": summarise_audio(audio_track(c))})
-        marks = " ".join(f"{g['name'].split()[0]}:{'PASS' if g['passed'] else 'FAIL'}" for g in gates)
+        marks = " ".join(f"{g['name'].split()[0]}:{g['status'].upper()}" for g in gates)
         print(f"{r.rid:<17} {r.folder:<13} {marks}  cap {cap}")
         for g in gates:
             if not g["passed"]:

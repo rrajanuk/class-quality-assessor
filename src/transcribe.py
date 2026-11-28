@@ -31,7 +31,8 @@ _models: dict = {}
 def load_model(name: str):
     if name not in _models:
         from faster_whisper import BatchedInferencePipeline, WhisperModel
-        threads = int(os.environ.get("WHISPER_THREADS", max(1, (os.cpu_count() or 4) // 2)))
+        # Four threads was fastest on the 8-thread build machine; never more than the host has.
+        threads = int(os.environ.get("WHISPER_THREADS", max(1, min(4, os.cpu_count() or 4))))
         model = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=threads)
         _models[name] = (model, BatchedInferencePipeline(model))
     return _models[name]
@@ -65,22 +66,23 @@ def detect_language(model, audio: np.ndarray, sr: int = 16000, windows: int = 5)
 
 
 def transcribe_audio(audio: np.ndarray, model_name: str = DEFAULT_MODEL, language: str | None = None) -> dict:
-    model, batched = load_model(model_name)
+    t_load = time.time()
+    model, batched = load_model(model_name)  # loaded once per process, then reused
     t0 = time.time()
     det = detect_language(model, audio) if language is None else {"language": language, "share": 1.0, "votes": {}}
-    # Batched decoding runs voice-activity detection first and never conditions on
-    # earlier text, so one bad segment cannot poison the rest.
+    # Batched decoding with the voice-activity filter on: silence is skipped, not decoded,
+    # and no chunk conditions on earlier text, so one bad segment cannot poison the rest.
     # without_timestamps=False matters: the batched default returns one ~30 s segment
     # per chunk, which is useless for timestamped evidence.
     segments, info = batched.transcribe(audio, language=det["language"], beam_size=1, batch_size=8,
-                                        without_timestamps=False)
+                                        vad_filter=True, without_timestamps=False)
     segs = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip(),
              "avg_logprob": round(s.avg_logprob, 3), "no_speech_prob": round(s.no_speech_prob, 3)}
             for s in segments]
     return {"model": model_name, "language": det["language"], "language_share": det["share"],
             "language_votes": det["votes"], "duration": round(len(audio) / 16000, 1),
             "speech_duration": round(info.duration_after_vad, 1),
-            "elapsed": round(time.time() - t0, 1), "segments": segs}
+            "elapsed": round(time.time() - t0, 1), "model_load_s": round(t0 - t_load, 1), "segments": segs}
 
 
 def transcript_path(video: Path, model_name: str = DEFAULT_MODEL, work_dir: Path | str | None = None) -> Path:
