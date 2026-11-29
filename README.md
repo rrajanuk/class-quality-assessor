@@ -1,56 +1,61 @@
----
-title: Class Quality Assessor
-emoji: 🎓
-colorFrom: blue
-colorTo: indigo
-sdk: docker
-app_port: 8501
-pinned: false
----
-
 # Class Quality Assessor
+
+**Live app: https://assessor.robinrajan.me**
 
 Upload an online class recording (or paste a link) and get a grade of **Poor / Average / Good / Excellent**, explained with timestamped, measured observations and two or three coaching points. Built for the Humaniti AI 24-Hour Build Challenge.
 
-> Draft. Accuracy table, rubric details and final limitations are filled in once the rubric is tuned.
+## How to run locally
 
-## How to run
+Python 3.11 or newer. Nothing else to install: ffmpeg comes from the `imageio-ffmpeg` package and the face-detection model is in `src/assets/`.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -r requirements.txt                       # ffmpeg is bundled (imageio-ffmpeg)
+pip install -r requirements.txt
 cp .env.example .env                                  # optional: only needed for the AI review
-streamlit run app.py
-python -m src.pipeline path/to/class.mp4              # command line, prints the JSON result
+streamlit run app.py                                  # the page, at http://localhost:8501
+python -m src.pipeline path/to/class.mp4              # command line, prints the JSON result (add --llm for the AI review)
 python -m pytest tests -q
 ```
 
-**Hosting (Docker on a VPS):** `scripts/deploy_vps.sh` pulls the repo, builds the image and replaces only the `class-assessor` container, published on `127.0.0.1:3025` for a reverse proxy (Caddy) to serve over HTTPS. The container has a 3 GB memory and 3 CPU limit, and reads `LLM_API_KEY`, `LLM_MODEL` and `DEMO_AI_LIMIT` from a `.env` file kept on the server (never in the repo). ffmpeg comes from the `imageio-ffmpeg` pip package and the face-detection model is in `src/assets/`, so there is nothing else to install. The container's disk is ephemeral, which suits the delete-after-processing rule. The same `Dockerfile` also works as a Hugging Face Docker Space (front matter above); there, add `--server.enableCORS=false --server.enableXsrfProtection=false` to the start command.
+Environment variables (never commit real values): `LLM_API_KEY` (the key for the AI review), `LLM_MODEL` (default `claude-haiku-5-5`), `DEMO_AI_LIMIT` (default 5), `AI_AFFECTS_GRADE` (default off; see Accuracy).
 
-Environment variables (never commit real values): `LLM_API_KEY` (the demo's shared key), `LLM_MODEL` (default `claude-haiku-5-5`), `DEMO_AI_LIMIT` (default 5).
+With no key the app still returns the grade and evidence from the rules. Only the written review is missing.
+
+**Hosting (Docker on a VPS):** `scripts/deploy_vps.sh` pulls the repo, builds the image and replaces only the `class-assessor` container, published on `127.0.0.1:3025` for a reverse proxy (Caddy) to serve over HTTPS. The container has a 3 GB memory and 3 CPU limit, and reads its variables from a `.env` file kept on the server, never in the repo. The container's disk is ephemeral, which suits the delete-after-processing rule.
 
 ## Approach
 
-1. **Measure locally, always.** Audio and sampled frames are extracted on the server; speech is transcribed with `faster-whisper`; face presence, lighting, background, camera-off stretches, talk time and tone are measured. Everything is cached by file hash.
-2. **Deterministic rubric.** Four compliance gates cap the grade; tutor delivery (/30) and children's experience (/20) are scored separately and combined. Every observation carries a timestamp and a measurement. This layer needs no API key.
-3. **Optional AI layer.** `claude-haiku-5-5` reads only short, name-redacted transcript excerpts (opening, closing and question stretches, capped at about 7,000 characters) plus the rubric's numbers. It scores four soft criteria 0-5 (introduction and rapport, welcome for new joiners, energy and warmth, conclusion), each backed by timestamps that must appear in the excerpts (any criterion without valid evidence is dropped), and writes the coaching points and reviewer note. `rubric.apply_judgements` swaps those scores in and regrades; the gates still cap the grade. Without a key, once the quota is used up, or if the call fails, the result says `grade_basis: "rules only"`.
-4. **Coaching, not a verdict.** Output is two or three timestamped changes that would raise the grade, plus a one-line reviewer note.
+Measure facts on the server, let simple rules decide the grade, and use the AI only where language helps: explaining and coaching.
 
-The result has the same JSON shape with or without the AI layer; `meta.layers_used` and `meta.grade_basis` record what ran.
+1. **Local measurement (always runs).** Audio and one frame every 20 seconds are extracted on the server. Speech is transcribed with `faster-whisper` (`base`). The app measures the academy backdrop, face presence and brightness, stretches without the tutor on screen, speech level against background, talk time, questions, names used, greeting, closing and homework phrases, and a rough split of tutor and child voices.
+2. **Compliance gates.** Four checks, each with its measurement and a timestamp. A failed gate caps the grade.
+
+   | Gate | If it fails |
+   |---|---|
+   | Branded background present | Capped at Poor |
+   | Face visible and well lit | Capped at Average; at Poor if the face is never visible |
+   | Audio and video clear | Capped at Average |
+   | Tutor camera on throughout | Warning only (see Limitations) |
+
+3. **Rules decide the grade.** Tutor delivery (seven criteria, /35) and children's experience (/20, labelled an estimate) are scored 0-5 per criterion from the measurements. Criteria that did not move with the reviewers' grades are shown but not counted. The grade is the share of counted points (Excellent from 80%, Good from 60%, Average from 45%), then capped by the gates. This needs no API key and gives the same answer every time.
+4. **AI explains and coaches.** `claude-haiku-5-5` reads short, name-redacted transcript excerpts (the opening, the closing and a few question stretches, at most about 7,000 characters) and a few measurements. It never sees the grade or the rules' scores. It writes the summary, two or three timestamped coaching points and a reviewer note. Any timestamp it cites must appear in the excerpts it was sent, or the point is dropped.
+5. **AI second opinion on soft criteria.** The AI also scores introduction and rapport, welcome for new joiners, encouraging words, and the conclusion, 0-5 against written anchors, or marks one "not applicable" when the excerpts give nothing to judge. These appear beside the rules' scores as "AI second opinion (from transcript only)". If they would have given a different grade, the page says so in one line. They do not change the grade; the Accuracy section explains why.
+
+The JSON result has the same shape with or without the AI. `meta.layers_used`, `meta.grade_basis` and `meta.ai_view` record what ran and what the AI thought. The page offers the result as a PDF and as JSON.
 
 ## Data-handling assumption
 
-The organisers have not yet confirmed which external services are permitted (we asked). Until they do:
+We asked the organisers which AI services were permitted and got no reply. So we assumed the strictest reading:
 
-- No video, audio or images ever leave the machine or server.
-- The LLM receives only short transcript excerpts with names replaced by placeholders. A final check refuses to send if a detected name survives redaction.
-- The provider is swappable in one function, `_call_provider` in `src/explain.py`.
-- Uploaded or downloaded recordings and all derived files are deleted after processing.
-- Nothing is stored between sessions and there is no history page.
+- No video, audio or images ever leave the server. Transcription and all video checks run locally.
+- The AI receives only short transcript excerpts with names replaced by placeholders. A final check refuses to send anything if a detected name survives redaction.
+- The provider is called from one function, `_call_provider` in `src/explain.py`, so it can be swapped if the organisers name one.
+- The uploaded or downloaded recording and everything derived from it are deleted after processing. Nothing is stored between sessions and there is no history page.
+- The sample recordings, transcripts and frames are not in this repository.
 
 ## Demo quota and keys
 
-The hosted demo uses a shared key for a fixed number of AI-assisted assessments in total, then asks for the user's own key. A user's key is held in the browser session only and never stored or logged. Without a key or once the quota is used up, the rules-based grade and evidence still appear. The counter lives in `work/usage.json`, so it resets whenever the host redeploys or restarts (accepted for the demo; the real cap is the spend limit set in the provider's console). **Set a hard spend limit on the provider dashboard before deploying.**
+The hosted demo uses a shared key for a small, fixed number of AI-assisted assessments in total, then asks for the user's own key. A user's key is held in the browser session only and never stored or logged. Without a key, or once the quota is used up, the rules-based grade and evidence still appear. The counter lives in `work/usage.json`, so it resets when the container is redeployed; the real cap is the spend limit set in the provider's console.
 
 ## Accuracy on the ten labelled samples
 
@@ -79,12 +84,19 @@ Caveat: the comparison favours the rules. They were designed while looking at th
 
 ## Limitations
 
-- Transcription is imperfect (about 62-64% agreement with platform transcripts), so the rubric relies on robust signals such as counts, talk time and the presence of homework and wrap-up, not exact wording.
-- Separating tutor from children by voice is approximate; the children's panel is labelled an estimate.
-- Name redaction is heuristic and over-redacts on purpose.
-- Large recordings take minutes on CPU; uploads are limited to 400 MB (Streamlit also holds an upload in server memory before it is written to disk, so larger files should use a link; links may be up to 2000 MB).
-- Drive downloads need a file shared as "Anyone with the link".
+- **Ten samples.** The rules, weights and grade bands were designed while looking at the ten samples and their labels, so 8 of 10 is optimistic. Thresholds are round numbers set by hand; three samples sit on or within 0.01 of a band edge.
+- **Soft qualities.** The two misses are classes whose faults (weak rapport, low energy) do not show in the wording. The AI reads only a rough transcript and cannot hear tone, so it does not fix this.
+- **The camera check cannot tell "camera off" from "a child is speaking".** The recording shows the active speaker, so a long stretch without the tutor may be a child holding the view. It is a warning with a timestamp, not a cap.
+- **Children's numbers are estimates.** Voices are separated from audio alone. The number of children who spoke is under-counted (usually 1-3 found where 4-10 spoke).
+- **Transcription is rough** (about 62-64% word agreement with the platform transcripts), so the rules count robust signals, not exact wording. Phrase lists are English; a class mostly in another language scores lower on wording.
+- **Backdrop rule.** Built from a description of one backdrop design; a redesign would need the rule updated.
+- **Sampling.** One frame every 20 seconds: shorter events are missed.
+- **Name redaction** is heuristic and over-redacts on purpose.
+- **Speed and size.** Roughly 1 minute of processing per 4 minutes of video on a laptop CPU. Uploads are limited to 400 MB; larger files (up to 2000 MB) go through a link. Drive files must be shared as "Anyone with the link".
+- The "not applicable" option and the words-only tone anchors were added after the evaluation run and have not been re-evaluated.
+
+More detail, including the per-sample gate measurements, is in `docs/findings.md`.
 
 ## Future direction (not built)
 
-Tutor tracking over weeks, academy dashboards, early warnings for struggling classes, logins and a history of assessments.
+Tutor tracking over weeks, academy dashboards, early warnings for struggling classes, logins and a history of assessments. Closer to hand: judging tone from the audio itself, and re-checking the rules on recordings they were not designed on.
