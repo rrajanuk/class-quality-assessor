@@ -485,6 +485,7 @@ def score(features: dict) -> dict:
         "meta": {"duration_s": features.get("meta", {}).get("duration_s", 0), "layers_used": ["local", "rubric"],
                  "excerpts_sent": 0, "gate_cap": cap, "language": fmeta.get("language"),
                  "transcript_source": fmeta.get("transcript_source", "speech-to-text"),
+                 "speaker_source": fmeta.get("speaker_source", "audio"),
                  "language_name": language_name(fmeta.get("language")) if fmeta.get("language") else None,
                  **({"language_warning": warning} if warning else {})},
     })

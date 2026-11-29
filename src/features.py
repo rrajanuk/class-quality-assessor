@@ -618,31 +618,12 @@ def _child_evidence(spans: list) -> dict:
     return out
 
 
-def _platform_stt(vtt_path: str, wav: Path) -> dict:
-    """A platform transcript in place of speech-to-text, with speaker labels already replaced
-    by Tutor / Child n. Only the spoken language is still taken from the audio (a few short windows)."""
-    from src.vtt import parse_vtt, relabel
-    segs = relabel(parse_vtt(Path(vtt_path)))
-    try:
-        from src.transcribe import DEFAULT_MODEL, detect_language, load_model
-        cached = wav.parent / f"transcript_{DEFAULT_MODEL}_v2.json"
-        if cached.exists():  # only when the same file was transcribed before (evaluation runs)
-            old = json.loads(cached.read_text(encoding="utf-8"))
-            det = {"language": old["language"], "share": old["language_share"], "votes": old.get("language_votes") or {}}
-        else:
-            det = detect_language(load_model(DEFAULT_MODEL)[0], read_wav(wav))
-    except Exception:
-        det = {"language": None, "share": None, "votes": {}}
-    return {"segments": segs, "language": det["language"], "language_share": det["share"],
-            "language_votes": det["votes"], "model": "platform transcript"}
-
-
 def compute_features(video_path: str, work_dir: str, progress=None, vtt_path: str | None = None) -> dict:
     """Recording -> measurements. progress(step, state, detail) with steps audio/transcript/video.
 
-    With vtt_path (an optional platform transcript) speech-to-text is skipped: the word checks
-    use its text and the children's panel uses its speaker labels, replaced by Tutor / Child n.
-    Audio and video measurements are the same either way.
+    With vtt_path (an optional platform transcript) only the children's panel changes: it uses
+    the transcript's speaker labels, replaced by Tutor / Child n. The word checks always use our
+    own speech-to-text, and the audio and video measurements are the same either way.
     """
     from src.speakers import separate
 
@@ -657,10 +638,9 @@ def compute_features(video_path: str, work_dir: str, progress=None, vtt_path: st
     say("audio", "done", f"{hms(duration)} of audio")
 
     say("transcript", "running", "")
-    stt = _platform_stt(vtt_path, wav) if vtt_path else transcribe(video, work_dir=work_dir)
+    stt = transcribe(video, work_dir=work_dir)
     segs = [s for s in stt["segments"] if s["text"].strip()]
-    say("transcript", "done", f"{len(segs)} lines from the platform transcript" if vtt_path
-        else f"{len(segs)} segments, language {stt['language']}")
+    say("transcript", "done", f"{len(segs)} segments, language {stt['language']}")
 
     say("video", "running", "")
     extract_frames(video, out_dir=cdir)
@@ -668,18 +648,19 @@ def compute_features(video_path: str, work_dir: str, progress=None, vtt_path: st
     say("video", "done", f"{len(vis['rows'])} frames checked")
 
     sp_path = cdir / "speakers.json"
-    if vtt_path:
-        from src.vtt import speaker_summary
-        sp = speaker_summary(segs)
-    elif sp_path.exists():
+    if sp_path.exists():
         sp = json.loads(sp_path.read_text())
     else:
         sp = separate(read_wav(wav), track)
         sp_path.write_text(json.dumps(sp))
-    labelled = _label_segments(segs, sp["windows"])
-    reliable = sp["reliability"] in ("estimate", "from platform transcript")
-    tutor_spans = [tuple(x) for x in sp["tutor_spans"]] if reliable else None
+    # Tutor spans for the audio and video measurements always come from the sound, so those
+    # measurements do not depend on whether a platform transcript was added.
+    tutor_spans = [tuple(x) for x in sp["tutor_spans"]] if sp["reliability"] == "estimate" else None
     visual = summarise_visual(vis, tutor_spans)
+    if vtt_path:  # the children's panel alone uses the platform transcript's speaker labels
+        from src.vtt import parse_vtt, relabel, speaker_summary
+        sp = speaker_summary(relabel(parse_vtt(Path(vtt_path))))
+    labelled = _label_segments(segs, sp["windows"])
     children = {k: sp[k] for k in ("talk_share", "distinct_speakers", "turn_distribution", "child_turns",
                                     "reliability", "separation", "pitch_gap_semitones")}
     children.update(_child_trend(labelled))
@@ -695,7 +676,8 @@ def compute_features(video_path: str, work_dir: str, progress=None, vtt_path: st
         "meta": {"duration_s": round(duration), "language": stt["language"],
                  "language_share": stt["language_share"],
                  "language_votes": stt.get("language_votes") or {}, "stt_model": stt["model"], "segments": len(segs),
-                 "transcript_source": "platform" if vtt_path else "speech-to-text"},
+                 "transcript_source": "speech-to-text",
+                 "speaker_source": "platform transcript" if vtt_path else "audio"},
         "visual": visual,
         "audio": summarise_audio(track, tutor_spans),
         "transcript": transcript,

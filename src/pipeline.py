@@ -33,11 +33,14 @@ def _noop(step: str, state: str, detail: str = "") -> None:
 def _segments(video: Path, work_dir: Path, vtt: Path | None = None) -> list[dict]:
     """Transcript segments for excerpt selection: the platform transcript with speaker labels
     already replaced by Tutor / Child n, or the cached speech-to-text."""
-    if vtt:
-        from src.vtt import anonymise, parse_vtt
-        return anonymise(parse_vtt(vtt))
     from src.transcribe import transcribe
-    return transcribe(video, work_dir=work_dir)["segments"]
+    segs = transcribe(video, work_dir=work_dir)["segments"]
+    if vtt:  # the transcript's speaker labels are names we know for certain: take them out first
+        from src.redact import name_tokens, redact_with
+        from src.vtt import parse_vtt, roles
+        names = {t for label in roles(parse_vtt(vtt)) for t in name_tokens(label)}
+        segs = [{**s, "text": redact_with(s["text"], names)} for s in segs]
+    return segs
 
 
 def _run_local(video: Path, work_dir: Path, progress: Progress, vtt: Path | None = None) -> tuple[dict, list[dict]]:

@@ -25,8 +25,7 @@ GATE_TIP = {
 }
 KEY_HELP = ("This demo includes 5 free AI reviews. After that, paste your own Anthropic API key to keep the AI "
             "review on. Your key is used only for this assessment and is never saved.")
-VTT_HELP = ("If your recording came with a transcript file, add it for faster processing and more accurate "
-            "speaker counts.")
+VTT_HELP = "If your recording came with a transcript file, add it for more accurate counts of who spoke."
 HOW_IT_WORKS = [
     ("1", "Measure the class", "Camera, lighting, sound, talk time, questions and key phrases are measured on "
                               "this server. The recording never leaves it."),

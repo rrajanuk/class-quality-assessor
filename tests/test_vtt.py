@@ -96,3 +96,14 @@ def test_a_file_that_is_not_a_transcript_gets_a_plain_message(tmp_path, monkeypa
         ingest.attach_transcript(ing, io.BytesIO(b"just some notes"))
     assert str(e.value) == ingest.MSG_NOT_VTT
     assert not folder.exists()
+
+
+def test_label_names_are_removed_from_the_excerpts_the_ai_reads(tmp_path, monkeypatch):
+    from src import pipeline, transcribe
+    heard = [{"start": 1.0, "end": 4.0, "text": "Hello Mirabel, hello Tavo, shall we start?"}]
+    monkeypatch.setattr(transcribe, "transcribe", lambda *a, **k: {"segments": heard})
+    vtt = tmp_path / "t.vtt"
+    vtt.write_text(VTT, encoding="utf-8")
+    text = json.dumps(pipeline._segments(tmp_path / "class.mp4", tmp_path, vtt))
+    assert not [n for n in NAMES if n.lower() in text.lower()]
+    assert "shall we start" in text

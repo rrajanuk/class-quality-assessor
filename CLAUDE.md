@@ -80,7 +80,7 @@ def review(result: dict, segments: list, ...) -> dict:  # includes "judgements":
 
 ## Dataset
 
-Ten graded recordings, two per folder, plus `demo/` (two ungraded files, used as the stand-in for the unseen test). `feedbacks.pdf` has one-line reviewer notes. Recordings come with platform transcripts; use them only as a reference to check our own transcription and speaker separation, never as a requirement of the pipeline, because the test recording may not include one. Update (29 Nov): a platform transcript (.vtt) is an optional input; when given it replaces speech-to-text and supplies speaker labels, with names replaced by Tutor / Child n before anything is stored, shown or sent. The app must work fully without one.
+Ten graded recordings, two per folder, plus `demo/` (two ungraded files, used as the stand-in for the unseen test). `feedbacks.pdf` has one-line reviewer notes. Recordings come with platform transcripts; use them only as a reference to check our own transcription and speaker separation, never as a requirement of the pipeline, because the test recording may not include one. Update (29 Nov): a platform transcript (.vtt) is an optional input; when given it supplies speaker labels for the children's panel only (speech-to-text always runs and the word checks always use it), with names replaced by Tutor / Child n before anything is stored, shown or sent. The app must work fully without one.
 
 Label mapping: excellent -> Excellent, good -> Good, average -> Average, weak -> Poor, quality issue -> Poor (with a compliance flag).
 

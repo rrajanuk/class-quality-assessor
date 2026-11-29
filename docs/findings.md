@@ -171,38 +171,48 @@ demo_malayalam 0.54. The table above is from before this change.
 **Malayalam and Hindi.** Phrase tables (native script and romanised) and question words were
 added, and the AI prompt now covers English, Malayalam, Hindi or a mix. On the Malayalam demo
 the counts are the same before and after (greeting 16, rapport 0, lesson start 0, praise 16,
-homework 1, wrap-up 0, new joiner 0, encouragement 2, activity 0, questions 28), because the
-`base` speech-to-text model wrote no Malayalam script for that recording: there is nothing for
-the tables to match. Its grade stays Average; confidence drops from medium to low because a
+homework 1, wrap-up 0, new joiner 0, encouragement 2, activity 0, questions 28): the tables had
+no effect. The `base` speech-to-text model produced no Malayalam script for that recording
+(0 Malayalam letters; about 7,800 Latin letters, plus fragments in Devanagari and other
+scripts), so there was nothing for the tables to match. They help only when the transcript
+has the right script. Its grade stays Average; confidence drops from medium to low because a
 language notice is now attached. The tables are tested on correctly written phrases and take
 effect when the text is right, for example from a platform transcript.
 
-**Optional platform transcript (.vtt).** When one is supplied, speech-to-text is skipped, the
-word checks use its text, and the children's panel uses its speaker labels (tutor = most talk
-time; a label is a device or account). Names are replaced by Tutor / Child n before anything is
-stored, shown or sent. Result of `python -m scripts.evaluate --vtt`, thresholds untouched:
+**Optional platform transcript (.vtt).** Two versions were evaluated with
+`python -m scripts.evaluate --vtt`, thresholds untouched both times.
 
-| Sample | Label | Speech-to-text (default) | With platform transcript | Children who spoke (estimate -> labels) |
-|---|---|---|---|---|
-| B472_2026-08-24 | Excellent | Excellent | Excellent | 2 -> 6 |
-| B491_2026-06-29 | Excellent | Excellent | Excellent | 1 -> 8 |
-| B435_2026-07-25 | Good | Good | Average (-1) | 2 -> 7 |
-| B552_2026-09-02 | Good | Excellent (+1) | Excellent (+1) | 1 -> 4 |
-| B435_2026-08-28 | Average | Average | Average | 6 -> 4 |
-| B516_2026-09-03 | Average | Average | Good (+1) | 2 -> 5 |
-| B482_2026-09-02 | Poor | Poor | Average (+1) | 3 -> 5 |
-| B558_2026-09-05 | Poor | Good (+2) | Good (+2) | 1 -> 3 |
-| B392_2026-09-02 | Poor | Poor | Poor | 5 -> 5 |
-| B441_2026-08-26 | Poor | Poor | Poor | 2 -> 10 |
-| **Exact / within one grade** | | **8 of 10 / 9 of 10** | **5 of 10 / 9 of 10** | |
+| Sample | Label | No transcript (default) | Transcript for labels only (current) | Transcript for text and labels (first version, dropped) | Children who spoke (estimate -> labels) |
+|---|---|---|---|---|---|
+| B472_2026-08-24 | Excellent | Excellent | Excellent | Excellent | 2 -> 6 |
+| B491_2026-06-29 | Excellent | Excellent | Excellent | Excellent | 1 -> 8 |
+| B435_2026-07-25 | Good | Good | Good | Average (-1) | 2 -> 7 |
+| B552_2026-09-02 | Good | Excellent (+1) | Excellent (+1) | Excellent (+1) | 1 -> 4 |
+| B435_2026-08-28 | Average | Average | Average | Average | 6 -> 4 |
+| B516_2026-09-03 | Average | Average | Average | Good (+1) | 2 -> 5 |
+| B482_2026-09-02 | Poor | Poor | Poor | Average (+1) | 3 -> 5 |
+| B558_2026-09-05 | Poor | Good (+2) | Good (+2) | Good (+2) | 1 -> 3 |
+| B392_2026-09-02 | Poor | Poor | Poor | Poor | 5 -> 5 |
+| B441_2026-08-26 | Poor | Poor | Poor | Poor | 2 -> 10 |
+| **Exact / within one grade** | | **8 of 10 / 9 of 10** | **8 of 10 / 9 of 10** | **5 of 10 / 9 of 10** | |
 
-Grades that change: B435_2026-07-25 Good -> Average, B516 Average -> Good, B482 Poor -> Average.
-Exact matches drop from 8 to 5; within one stays 9 of 10; worst miss stays +2. Demos: demo_english
-Good (0.78, children 4 -> 2), demo_malayalam Average (0.58, 1 -> 1). The thresholds were set on
-speech-to-text output, which under-hears questions, names and child turns; a clean transcript
-shifts those counts up, so scores near a band edge move. We did not retune: fitting the same
-ten samples a second time would only hide the problem. With more labelled classes, the
-transcript mode deserves its own thresholds.
+*First version, dropped: transcript for text and labels.* Speech-to-text was skipped and the
+word checks ran on the platform text. Exact matches fell from 8 to 5 (within one still 9 of 10,
+worst miss +2): B435_2026-07-25 Good -> Average, B516 Average -> Good, B482 Poor -> Average.
+The word-check thresholds were set on speech-to-text output, which under-hears questions, names
+and praise; a clean transcript shifts those counts and moves scores near a band edge.
+
+*Current version: transcript for speaker labels only.* Speech-to-text always runs and the word
+checks, audio and video measurements are identical with or without the file. Only the
+children's panel (talk share, children who spoke, turns, balance) uses the labels (tutor = most
+talk time; a label is a device or account). Exact 8 of 10, within one 9 of 10, no grade changes;
+shares of counted points move by at most 0.02 (for example B552 0.80 -> 0.82, B435_08-28
+0.57 -> 0.55). Demos: demo_english Good (0.67), demo_malayalam Average (0.55). Speaker names
+are replaced by Tutor / Child n before anything is stored, shown or sent.
+
+We did not retune thresholds to either table: fitting the same ten samples a second time would
+only hide the problem. With more labelled classes, word checks on platform text would deserve
+their own thresholds.
 
 ## Limitations
 

@@ -3,7 +3,7 @@
 Run from the repo root:
     python -m scripts.evaluate            rules only
     python -m scripts.evaluate --llm      rules only, then rules + AI judgements
-    python -m scripts.evaluate --vtt      rules only, then rules only with each sample's platform transcript
+    python -m scripts.evaluate --vtt      rules only, then the same with each sample's platform transcript used for speaker labels
 
 --llm sends redacted excerpts through src.explain.review (one small paid call per
 sample; needs LLM_API_KEY) and caches the returned judgements in work/, so a rerun
@@ -79,7 +79,7 @@ def main() -> None:
     if with_vtt:
         pairs = [(rec, score(compute_features(str(rec.path), str(WORK_DIR), vtt_path=str(rec.transcript))))
                  for rec in recs if rec.transcript]
-        _table("RULES ONLY, WITH THE PLATFORM TRANSCRIPT (.vtt) in place of speech-to-text", pairs)
+        _table("RULES ONLY, WITH THE PLATFORM TRANSCRIPT (.vtt) used for speaker labels only", pairs)
         before = {rec.rid: r for rec, r in rules}
         changed = [f"{rec.rid} {before[rec.rid]['grade']} -> {r['grade']}" for rec, r in pairs
                    if r["grade"] != before[rec.rid]["grade"]]
