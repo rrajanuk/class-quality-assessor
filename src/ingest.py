@@ -56,15 +56,17 @@ class Ingested:
     cache_key: str = field(default="")
     transcript: Path | None = None  # optional platform transcript, deleted with the recording
 
+    @property
+    def work_dir(self) -> Path:
+        """Where this run keeps its derived files: private to the run, deleted by cleanup()."""
+        return self.folder
+
     def cleanup(self) -> None:
-        """Delete the recording and everything derived from it."""
-        try:
-            if self.path.exists() and not self.cache_key:
-                self.cache_key = file_key(self.path)
-        except OSError:
-            pass
-        if self.cache_key:
-            shutil.rmtree(WORK_DIR / "cache" / self.cache_key, ignore_errors=True)
+        """Delete the recording and everything derived from it.
+
+        Derived files live inside this run's own folder (see work_dir), never in a folder shared
+        with another run: two runs of the same recording must not delete each other's files.
+        """
         if INCOMING in self.folder.parents:
             shutil.rmtree(self.folder, ignore_errors=True)
 

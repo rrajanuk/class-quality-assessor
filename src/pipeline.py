@@ -136,7 +136,9 @@ def run(video: str | Path, *, use_llm: bool = False, api_key: str = "", progress
     try:
         result, segs = _run_local(video, work_dir, progress, Path(vtt) if vtt else None)
     except Exception as e:
-        return {"error": f"The recording could not be analysed ({type(e).__name__}). Try another file or format."}
+        from src.log import log_failure
+        log_failure("analysis", e)
+        return {"error": "The recording could not be analysed. Try again, or try another file or format."}
     result["meta"]["grade_basis"] = "rules only"
     if use_llm:
         result = _ai_layer(result, segs, api_key, progress)
@@ -149,7 +151,7 @@ def assess(ingested, *, use_llm: bool = False, api_key: str = "", progress: Prog
     """run() on an ingested upload or link, then delete what ingest created."""
     try:
         return run(ingested.path, use_llm=use_llm, api_key=api_key, progress=progress,
-                   vtt=getattr(ingested, "transcript", None))
+                   work_dir=ingested.work_dir, vtt=getattr(ingested, "transcript", None))
     finally:
         ingested.cleanup()
 

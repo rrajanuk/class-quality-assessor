@@ -189,7 +189,9 @@ if go:
                 progress=progress_ui(progress_box, estimate))
         except ingest.IngestError as e:
             st.session_state["result"] = {"error": str(e)}
-        except Exception:  # never a traceback on the page
+        except Exception as e:  # never a traceback on the page; the server log gets it
+            from src.log import log_failure
+            log_failure("page", e)
             st.session_state["result"] = {"error": "Something went wrong while reading that recording. "
                                                    "Please try again, or try another file."}
         progress_box.empty()
