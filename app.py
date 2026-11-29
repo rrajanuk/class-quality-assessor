@@ -506,7 +506,7 @@ def children_panel(result: dict) -> None:
                      .properties(height=alt.Step(28), background="#FFFFFF"))
             st.altair_chart(chart, width="stretch")
         elif low:
-            html("<p class='cline'>The voices could not be told apart well enough to show who talked most.</p>")
+            html(f"<p class='cline'>{escape(report.LOW_NOTE)}</p>")
         elif n == 1:
             html("<p class='cline'>One child's voice was picked out, so there is no comparison between children.</p>")
         else:

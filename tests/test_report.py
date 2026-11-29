@@ -60,3 +60,14 @@ def test_pdf_copes_with_long_text_markup_and_missing_parts():
         g.pop("t", None)
     text = _pdf_text(report.to_pdf(r))
     assert r"<script>alert\(1\)</script>" in text and report.NO_NOTE[:40] in text
+
+
+def test_pdf_shows_the_breakdown_only_where_the_page_does():
+    r = sample_result()
+    assert "Who got to talk" in _pdf_text(report.to_pdf(r))
+    r["children"]["reliability"] = "low"
+    text = _pdf_text(report.to_pdf(r))
+    assert "Who got to talk" not in text and report.LOW_NOTE in text
+    r["children"].update({"reliability": "estimate", "distinct_speakers": 1})
+    text = _pdf_text(report.to_pdf(r))
+    assert "Who got to talk" not in text and "One child's voice was picked out" in text

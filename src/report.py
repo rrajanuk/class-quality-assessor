@@ -85,6 +85,7 @@ ACCENT = (47, 75, 216)
 GRADE_RGB = {"Excellent": (11, 107, 94), "Good": (47, 111, 181), "Average": (183, 121, 31), "Poor": (179, 38, 30)}
 STATUS_RGB = {"pass": (11, 107, 94), "warning": (183, 121, 31), "fail": (179, 38, 30), "not_judged": (138, 148, 163)}
 APP_NAME = "Class Quality Assessor"
+LOW_NOTE = "The voices could not be told apart well enough to show who talked most."
 NO_NOTE = "A written reviewer note comes with the AI review, which did not run for this assessment."
 PAD = 4.0
 
@@ -353,7 +354,13 @@ def _children(pdf: _Pdf, ch: dict, meta: dict) -> None:
         text = ("One-to-one class. Any other voice may be a parent, so it is listed as Other speaker.")
         pdf.set_y(pdf.put(x0, pdf.get_y(), w0, text, 9, "", 4.5, INK2) + 1)
     dist = ch.get("turn_distribution") or []
-    if dist:
+    low = ch.get("reliability") == "low"
+    # The same choice the page makes: bars only where the page shows the breakdown.
+    if not one_to_one(ch) and not (n >= 2 and not low and len(dist) >= 2):
+        text = (LOW_NOTE if low else "One child's voice was picked out, so there is no comparison between children."
+                if n == 1 else "No child's voice was picked out in this recording.")
+        pdf.set_y(pdf.put(x0, pdf.get_y(), w0, text, 9, "", 4.5, INK2) + 1)
+    elif dist:
         pdf.need(6 + 5.5 * min(len(dist), 4))
         pdf.set_y(pdf.put(x0, pdf.get_y(), w0, "Who got to talk", 10, "B", 5.5))
         most = max(d["turns"] for d in dist) or 1

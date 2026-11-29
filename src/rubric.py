@@ -54,6 +54,8 @@ PARENT_TALK_MIN = 3            # lines with parent or scheduling words near the 
 BARE_PROMISE_SCORE = 3         # homework score when the tutor only said "I will give / send" with no homework word near it;
                                # never 5. Chosen after seeing both outcomes on the samples (docs/findings.md)
 ONE_TO_ONE_SHARE = 0.90        # one child with more than this share of the turns: a one-to-one class
+GHOST_TURN_SHARE = 0.02        # audio-only estimate: a voice with under this share of child turns ...
+GHOST_SECONDS = 15             # ... and under this many seconds in total is not counted as a child
 GOODBYE_EXCHANGE = 3           # this many goodbye lines is an exchange with the group, not a lone "bye"
 CLOSING_PRAISE = 2             # praise phrases near the end that count as a warm close
 
@@ -318,6 +320,18 @@ def _children(f: dict) -> dict:
               [_ev(ce.get("quiet_from", first_t), f"About {c.get('child_turns', 0)} turns by children, "
                    f"{turns_pm:.1f} a minute" + quiet_note)], weight=w_turns),
     ]
+    # The estimate from sound sometimes splits off a voice with a handful of very short turns.
+    # Such a voice is not counted as a child; it is listed as Other speaker.
+    ghosts: list[dict] = []
+    if c.get("reliability") != PLATFORM and len(dist) >= 2:
+        all_turns = sum(d["turns"] for d in dist)
+        ghosts = [d for d in dist if d["turns"] < GHOST_TURN_SHARE * all_turns and d["seconds"] < GHOST_SECONDS]
+        if ghosts:
+            dist = [d for d in dist if d not in ghosts]
+            n = len(dist)
+            real_turns = sum(d["turns"] for d in dist)
+            top2 = (round(sum(sorted((d["turns"] for d in dist), reverse=True)[:2]) / real_turns, 2)
+                    if n >= 2 and real_turns else None)
     top1 = max((d["turns"] for d in dist), default=0) / max(1, sum(d["turns"] for d in dist))
     # One child, or one child with nearly all the turns: a one-to-one class. Balance between
     # children does not apply, and any other voice may be a parent, so it is not called a child.
@@ -336,6 +350,8 @@ def _children(f: dict) -> dict:
     else:
         crits.append(_crit("Balance of turns", 5 - _steps(top1, [0.5, 0.65, 0.8, 0.9]) + 1,
                            [_ev(first_t, f"{n} different voices; the most frequent took {top1:.0%} of turns")], weight=0))
+    dist = dist + [{**d, "speaker": "Other speaker" + (f" {i}" if len(ghosts) > 1 else "")}
+                   for i, d in enumerate(ghosts, 1)]
     who = "The child" if one_to_one else "Children"
     h1, h2 = c.get("child_seconds_h1"), c.get("child_seconds_h2")
     trend = ""
@@ -350,7 +366,7 @@ def _children(f: dict) -> dict:
         crits.append(_crit("Staying involved to the end", 1, [_ev(hms(dur / 2), "Too little child speech to compare halves")], weight=0))
     return {"score": sum(x["score"] for x in crits), "max": 5 * len(crits),
             "reliability": c.get("reliability", "low"), "talk_share": share, "distinct_speakers": n,
-            "class_type": "one_to_one" if one_to_one else "group", "top_turn_share": round(top1, 2) if dist else None,
+            "class_type": "one_to_one" if one_to_one else "group", "top_turn_share": round(top1, 2) if n else None,
             "turn_distribution": dist, "top_two_turn_share": top2, "trend": trend, "criteria": crits}
 
 

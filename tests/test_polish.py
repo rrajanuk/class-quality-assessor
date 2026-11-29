@@ -170,3 +170,32 @@ def test_page_for_a_group_class():
     assert "<br>Estimate" not in text
     assert "about 7 min in the first half and 8 min in the second" in text
     assert all(not e.proto.expanded for e in at.expander)
+
+
+# ---------------------------------------------------------------- tiny voices in the estimate from sound
+
+def _with_tiny_voices(reliability: str = "estimate") -> dict:
+    f = _features()
+    f["children"].update({"reliability": reliability, "distinct_speakers": 4, "top_two_turn_share": 0.98,
+                          "turn_distribution": [{"speaker": "CHILD_1", "turns": 263, "seconds": 705},
+                                                {"speaker": "CHILD_2", "turns": 3, "seconds": 5},
+                                                {"speaker": "CHILD_3", "turns": 3, "seconds": 3},
+                                                {"speaker": "CHILD_4", "turns": 3, "seconds": 2}]})
+    return score(f)["children"]
+
+
+def test_a_tiny_voice_in_the_estimate_from_sound_is_not_counted_as_a_child():
+    kids = _with_tiny_voices()
+    assert kids["distinct_speakers"] == 1 and kids["top_two_turn_share"] is None
+    assert [d["speaker"] for d in kids["turn_distribution"]] == ["CHILD_1", "Other speaker 1", "Other speaker 2", "Other speaker 3"]
+    balance = next(c for c in kids["criteria"] if c["name"] == "Balance of turns")
+    assert "One child's voice" in balance["evidence"][0]["note"]
+
+
+def test_a_quiet_child_with_real_talk_time_is_still_a_child():
+    f = _features()
+    f["children"].update({"reliability": "estimate", "distinct_speakers": 2,
+                          "turn_distribution": [{"speaker": "CHILD_1", "turns": 200, "seconds": 600},
+                                                {"speaker": "CHILD_2", "turns": 3, "seconds": 40}]})
+    kids = score(f)["children"]
+    assert kids["distinct_speakers"] == 2 and [d["speaker"] for d in kids["turn_distribution"]] == ["CHILD_1", "CHILD_2"]
