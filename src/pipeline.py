@@ -51,21 +51,25 @@ def _run_local(video: Path, work_dir: Path, progress: Progress) -> tuple[dict, l
 # ---------------------------------------------------------------- AI layer
 
 def _apply_ai(result: dict, ai: dict) -> dict:
-    """Fold the validated LLM output in. The four judgement scores go through
-    rubric.apply_judgements, which owns the grading rule; text fields replace the rules' wording."""
+    """Fold the validated LLM output in. rubric.apply_judgements attaches the four AI scores as a
+    second opinion (the grade stays the rules' unless AI_AFFECTS_GRADE is on); text fields replace
+    the rules' wording."""
     from src import rubric
+    from src.explain import NOT_APPLICABLE
     judgements = ai.get("judgements") or {}
     apply = getattr(rubric, "apply_judgements", None)
+    affects = getattr(rubric, "ai_affects_grade", None)
     basis = "rules only"
-    if judgements and apply:
+    if judgements and apply and affects:  # an older rubric without the switch would regrade, so skip it
         try:
             result = apply(result, judgements)
             result["judgements"] = judgements
-            basis = "rules + AI judgement"
+            basis = "rules + AI judgement" if affects() else "rules (AI second opinion shown)"
         except Exception:
-            result["meta"]["ai_note"] = "The AI scores could not be combined with the rules; the rules-based grade is shown."
-    elif judgements:
-        result["meta"]["ai_note"] = "The AI scores are not yet part of the grade."
+            result["meta"]["ai_note"] = "The AI's scores could not be attached; the rules-based result is shown."
+    names = getattr(rubric, "SOFT", {})
+    result["meta"]["ai_not_applicable"] = {names.get(k, k): j.get("note", "") for k, j in judgements.items()
+                                           if j.get("score") == NOT_APPLICABLE}
     for key in ("summary", "reviewer_note"):
         if ai.get(key):
             result[key] = ai[key]

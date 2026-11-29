@@ -3,8 +3,8 @@ writes coaching points and the reviewer note.
 
 Privacy: the model only ever receives short transcript excerpts that went through
 redact.py, plus a few measurements (no grade or rule scores). No audio, video or images.
-This module only returns scores and text; rubric.apply_judgements turns the four
-judgement scores into a grade, so the grading rule stays in one place (rubric.py).
+This module only returns scores and text. The grade comes from the rules; the four
+judgement scores are shown as a second opinion (rubric.apply_judgements attaches them).
 
 The provider is chosen in one place, `_call_provider`. To switch provider, change
 that function and MODEL below; nothing else in the app knows the vendor.
@@ -25,6 +25,7 @@ MAX_OUTPUT_TOKENS = 1800  # the review (4 judgements with evidence, 3 coaching p
 MAX_CHARS = 7000  # hard cap on transcript text sent per assessment
 
 JUDGED = ("intro_rapport", "new_joiner_welcome", "energy_warmth", "conclusion")
+NOT_APPLICABLE = "not_applicable"  # a judgement's score when the excerpts gave nothing to judge
 
 ANCHORS = {
     "intro_rapport": ("greeting, rapport and a personal opening before teaching starts", [
@@ -37,10 +38,11 @@ ANCHORS = {
         (5, "invites each new joiner to introduce themselves, gives them time, responds kindly and includes them afterwards"),
         (3, "acknowledges the new joiner, but the introduction is rushed or short"),
         (1, "a new joiner is present but is not given a chance to speak")]),
-    "energy_warmth": ("energetic, pleasant, encouraging tone; specific praise", [
-        (5, "lively, cheerful delivery throughout; praises children specifically, by name, for what they did"),
-        (3, "pleasant and steady, with some praise, but flat in places or only generic (just 'good')"),
-        (1, "flat or rushed; no encouragement; corrections without kindness")]),
+    "energy_warmth": ("encouraging, enthusiastic words. You are reading a transcript and cannot hear the voice, so do not "
+                      "guess at tone or energy; judge only the words: praise, encouragement, enthusiasm", [
+        (5, "frequent praise and encouragement in the words; praises children specifically, by name, for what they did; enthusiastic phrases"),
+        (3, "some praise or encouragement, but sparse or only generic (just 'good')"),
+        (1, "no praise or encouragement in the words; corrections without kindness")]),
     "conclusion": ("a proper wrap-up: recap of the lesson and a warm goodbye. Homework is scored separately by the rules, so do not count it for or against", [
         (5, "recaps what was learnt, checks understanding or praises the group, then says a warm, personal goodbye"),
         (3, "says the class is over and goodbye, with little or no recap"),
@@ -66,9 +68,12 @@ Score four criteria from 0 to 5 using these anchors. Use the level that best mat
 what happened; scores between the anchors (2, 4) are fine. A class that does what the 5
 anchor describes deserves a 5. Do not hold back marks to look strict.
 {_anchor_text()}
-Leave a criterion out if the excerpts contain nothing to judge it on (for example no new
-joiner appears). Each score needs one to three evidence items, each with a timestamp that
-appears in the excerpts and a note saying what happened and why it counts.
+If the excerpts give nothing to judge a criterion on (for example no new joiner is present,
+or the excerpts do not include the end of the class), do not give a low score: set
+"not_applicable": true for that criterion, with a short reason, and leave the score out.
+A low score means the tutor had the chance and did it badly, not that the moment is missing.
+Each score needs one to three evidence items, each with a timestamp that appears in the
+excerpts and a note saying what happened and why it counts.
 Rules: cite only timestamps that appear in the excerpts; never invent facts, names or
 numbers; no generic praise or criticism. Transcripts may be imperfect.
 Give two or three coaching points, a one-sentence summary and a 2-3 sentence reviewer note
@@ -82,8 +87,10 @@ REVIEW_TOOL = {
     "description": "Submit the review of this class.",
     "input_schema": {"type": "object", "properties": {
         "judgements": {"type": "object", "properties": {k: {"type": "object", "properties": {
-            "score": {"type": "integer", "minimum": 0, "maximum": 5}, "evidence": _EVIDENCE},
-            "required": ["score", "evidence"]} for k in ANCHORS}},
+            "score": {"type": "integer", "minimum": 0, "maximum": 5}, "evidence": _EVIDENCE,
+            "not_applicable": {"type": "boolean", "description": "true when the excerpts give nothing to judge this on"},
+            "reason": {"type": "string", "description": "why it is not applicable, in a few words"}}}
+            for k in ANCHORS}},
         "summary": {"type": "string"},
         "strengths": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
         "coaching_points": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {
@@ -234,6 +241,9 @@ def validate(raw: dict, allowed: set[str]) -> dict:
     for key in JUDGED:
         j = raw_j.get(key) if isinstance(raw_j, dict) else None
         if not isinstance(j, dict):
+            continue
+        if j.get("not_applicable") is True or j.get("score") == NOT_APPLICABLE:
+            judgements[key] = {"score": NOT_APPLICABLE, "evidence": [], "note": str(j.get("reason", ""))[:200]}
             continue
         evidence = [{"t": _norm_t(e["t"]), "note": str(e.get("note", ""))[:300]}
                     for e in j.get("evidence", []) if isinstance(e, dict) and _norm_t(e.get("t", "")) in allowed][:3]

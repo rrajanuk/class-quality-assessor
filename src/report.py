@@ -33,6 +33,26 @@ class _Pdf(FPDF):
         self.multi_cell(0, 5, _latin(text), new_x="LMARGIN", new_y="NEXT")
 
 
+def ai_view_line(result: dict) -> str:
+    """One line for under the grade when the AI's reading would have given a different grade."""
+    view = result.get("meta", {}).get("ai_view") or {}
+    if not view.get("grade") or view["grade"] == result.get("grade"):
+        return ""
+    return (f"The AI's reading of the transcript suggests {view['grade']}; "
+            "the grade above is based on measured evidence.")
+
+
+def ai_opinion(criterion: dict, meta: dict) -> tuple[str, list[dict]]:
+    """("AI second opinion: x/5 (from transcript only)", evidence) for a soft criterion, or ("", [])."""
+    if criterion.get("ai_score") is not None:
+        return (f"AI second opinion: {criterion['ai_score']}/{criterion['max']} (from transcript only)",
+                criterion.get("ai_evidence") or [])
+    why = (meta.get("ai_not_applicable") or {}).get(criterion["name"])
+    if why is not None:
+        return "AI second opinion: not applicable (from transcript only)" + (f": {why}" if why else ""), []
+    return "", []
+
+
 STATUS_LABEL = {"pass": "PASS", "fail": "FAIL", "warning": "WARNING", "not_judged": "NOT JUDGED"}
 
 
@@ -54,6 +74,8 @@ def to_pdf(result: dict) -> bytes:
     meta = result["meta"]
     pdf.set_font("Helvetica", "B", 14)
     pdf.cell(0, 8, _latin(f"Grade: {result['grade']}  (confidence: {result.get('confidence', '')})"), new_x="LMARGIN", new_y="NEXT")
+    if ai_view_line(result):
+        pdf.para(ai_view_line(result))
     pdf.para(result.get("summary", ""))
     ch, tu = result["children"], result["tutor"]
     passed = gates_passed(result["gates"])
@@ -70,6 +92,11 @@ def to_pdf(result: dict) -> bytes:
         pdf.para(f"{c['name']}  {c['score']}/{c['max']}", bold=True)
         for e in c["evidence"]:
             pdf.para(f"  [{e['t']}] {e['note']}")
+        line, ai_ev = ai_opinion(c, meta)
+        if line:
+            pdf.para(f"  {line}")
+            for e in ai_ev:
+                pdf.para(f"    [{e['t']}] {e['note']}")
 
     pdf.heading("Children's experience (estimate)")
     pdf.para(f"Talk share {ch['talk_share']:.0%}; children who spoke: {ch['distinct_speakers']}")

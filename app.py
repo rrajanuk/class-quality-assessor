@@ -105,6 +105,8 @@ c1, c2 = st.columns([1, 3])
 c1.markdown(f"<span class='grade' style='background:{GRADE_COLOURS.get(result['grade'], '#555')}'>{result['grade']}</span>",
             unsafe_allow_html=True)
 c2.markdown(f"**{result['summary']}**")
+if report.ai_view_line(result):
+    c2.markdown(report.ai_view_line(result))
 c2.caption(f"Duration {meta['duration_s'] // 60} min · confidence {result['confidence']} · "
            f"layers: {', '.join(meta['layers_used'])} · grade basis: {meta.get('grade_basis', 'rules only')}")
 m1, m2, m3 = st.columns(3)
@@ -125,11 +127,16 @@ left, right = st.columns(2)
 with left:
     st.subheader("Tutor delivery")
     for c in tutor["criteria"]:
-        by_ai = c.get("source") == "ai"  # set by rubric.apply_judgements
+        by_ai = c.get("rules_score") is not None  # only when AI_AFFECTS_GRADE replaced the rules' score
         with st.container(border=True):
             st.markdown(f"**{c['name']}** · {c['score']}/{c['max']}" + (" · :blue-badge[AI judgement]" if by_ai else ""))
             for e in c["evidence"]:
                 st.markdown(f"`{e['t']}` {e['note']}")
+            line, ai_ev = report.ai_opinion(c, meta)
+            if line and not by_ai:
+                st.caption(line)
+                for e in ai_ev:
+                    st.caption(f"`{e['t']}` {e['note']}")
 with right:
     st.subheader("Children's experience")
     st.caption("Estimate: tutor and child voices are separated approximately.")

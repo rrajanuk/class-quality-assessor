@@ -92,3 +92,13 @@ def test_every_judged_criterion_has_an_anchor_and_the_schema_lists_it():
     props = explain.REVIEW_TOOL["input_schema"]["properties"]["judgements"]["properties"]
     assert set(props) == set(explain.JUDGED)
     assert all(f"{k}:" in explain.SYSTEM for k in explain.JUDGED)
+
+
+def test_not_applicable_is_kept_without_a_score(monkeypatch):
+    reply = _good_reply()
+    reply["judgements"]["new_joiner_welcome"] = {"not_applicable": True, "reason": "no new joiner present"}
+
+    monkeypatch.setattr(explain, "_call_provider", lambda *a, **k: reply)
+    out = explain.review(_result(), _segs(), "key")
+    assert out["judgements"]["new_joiner_welcome"] == {"score": "not_applicable", "evidence": [], "note": "no new joiner present"}
+    assert "cannot hear" in explain.SYSTEM and "not_applicable" in explain.SYSTEM
