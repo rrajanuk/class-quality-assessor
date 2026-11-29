@@ -4,8 +4,9 @@ Links: Google Drive share links (including Drive's large-file confirmation page)
 and direct video URLs. Every failure is an IngestError with a plain sentence for
 the page, never a stack trace.
 
-Cleanup removes only what this module created (the incoming folder and the
-work/cache entry derived from it). Sample recordings in data/ are never touched.
+Cleanup removes only what this module created: the run's own folder under
+work/incoming, which also holds everything derived from the recording. Sample
+recordings in data/ and their caches are never touched.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import ipaddress
 import re
 import shutil
 import socket
+import time
 import uuid
 from dataclasses import dataclass, field
 from html import unescape
@@ -41,7 +43,10 @@ MSG_TOO_BIG = f"That file is larger than the {MAX_UPLOAD_MB} MB upload limit. Pu
 MSG_LINK_TOO_BIG = f"That file is larger than the {MAX_LINK_MB} MB limit."
 MSG_NOT_VTT = ("That transcript file does not look like a .vtt transcript. Remove it, or add the .vtt file "
                "that came with the recording.")
-MAX_VTT_BYTES = 5 * 1024 * 1024
+MAX_VTT_MB = 5
+MAX_VTT_BYTES = MAX_VTT_MB * 1024 * 1024
+MSG_VTT_TOO_BIG = f"That transcript file is larger than {MAX_VTT_MB} MB. Remove it, or add a smaller .vtt file."
+SWEEP_AFTER_SECONDS = 2 * 3600
 MSG_NOT_VIDEO = "That file does not look like a video. Supported formats: " + ", ".join(sorted(e.lstrip(".") for e in VIDEO_EXTS)) + "."
 
 
@@ -97,9 +102,34 @@ def _finish(folder: Path, dest: Path) -> Ingested:
     return Ingested(path=dest, folder=folder, cache_key=file_key(dest))
 
 
+# ---------------------------------------------------------------- leftovers
+
+def sweep(max_age_s: float = SWEEP_AFTER_SECONDS, keep: tuple[Path, ...] = ()) -> int:
+    """Delete run folders that a crash or restart left behind. A folder goes when nothing in it
+    has been written for max_age_s; folders of runs still in flight (keep) are never touched.
+    Returns how many were removed."""
+    if not INCOMING.is_dir():
+        return 0
+    cutoff, removed = time.time() - max_age_s, 0
+    for folder in INCOMING.iterdir():
+        if folder in keep:
+            continue
+        try:
+            newest = max([folder.stat().st_mtime, *(p.stat().st_mtime for p in folder.rglob("*"))])
+        except OSError:
+            continue
+        if newest < cutoff:
+            if folder.is_dir():
+                shutil.rmtree(folder, ignore_errors=True)
+            else:
+                folder.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
 # ---------------------------------------------------------------- upload
 
-def from_upload(name: str, data: BinaryIO) -> Ingested:
+def from_upload(name: str, data: BinaryIO, progress: DownloadProgress | None = None) -> Ingested:
     ext = Path(name).suffix.lower()
     if ext not in VIDEO_EXTS:
         raise IngestError(MSG_NOT_VIDEO)
@@ -113,6 +143,8 @@ def from_upload(name: str, data: BinaryIO) -> Ingested:
                 if total > MAX_BYTES:
                     raise IngestError(MSG_TOO_BIG)
                 out.write(chunk)
+                if progress:
+                    progress(total, 0)
     except IngestError:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -123,7 +155,10 @@ def attach_transcript(ing: Ingested, data: BinaryIO) -> Ingested:
     """Save an optional platform transcript next to the recording, so cleanup deletes both."""
     from src.vtt import looks_like_vtt
     raw = data.read(MAX_VTT_BYTES + 1)
-    if len(raw) > MAX_VTT_BYTES or not looks_like_vtt(raw.decode("utf-8", errors="replace")):
+    if len(raw) > MAX_VTT_BYTES:
+        ing.cleanup()
+        raise IngestError(MSG_VTT_TOO_BIG)
+    if not looks_like_vtt(raw.decode("utf-8", errors="replace")):
         ing.cleanup()
         raise IngestError(MSG_NOT_VTT)
     ing.transcript = ing.folder / "transcript.vtt"

@@ -17,7 +17,7 @@ python -m src.pipeline path/to/class.mp4              # command line, prints the
 python -m pytest tests -q
 ```
 
-Environment variables (never commit real values): `LLM_API_KEY` (the key for the AI review), `LLM_MODEL` (default `claude-haiku-5-5`), `DEMO_AI_LIMIT` (default 5), `AI_AFFECTS_GRADE` (default off; see Accuracy).
+Environment variables (never commit real values): `LLM_API_KEY` (the key for the AI review), `LLM_MODEL` (default `claude-haiku-5-5`), `DEMO_AI_LIMIT` (default 10), `AI_AFFECTS_GRADE` (default off; see Accuracy).
 
 With no key the app still returns the grade and evidence from the rules. Only the written review is missing.
 
@@ -50,7 +50,8 @@ We asked the organisers which AI services were permitted and got no reply. So we
 - No video, audio or images ever leave the server. Transcription and all video checks run locally.
 - The AI receives only short transcript excerpts with names replaced by placeholders. A final check refuses to send anything if a detected name survives redaction.
 - The provider is called from one function, `_call_provider` in `src/explain.py`, so it can be swapped if the organisers name one.
-- The uploaded or downloaded recording and everything derived from it are deleted after processing. Nothing is stored between sessions and there is no history page.
+- The uploaded or downloaded recording, the transcript file and everything derived from them are deleted as soon as the report is ready, and also when a run fails or is abandoned. Leftovers older than 2 hours are swept away when the app starts and before each run. The report stays on screen from memory; nothing is stored between sessions and there is no history page.
+- Each assessment runs in the background, one per session: a second click, a page redraw or a reload re-attaches to the run in flight (the progress card) instead of starting another or cancelling it.
 - The sample recordings, transcripts and frames are not in this repository.
 
 ## Demo quota and keys

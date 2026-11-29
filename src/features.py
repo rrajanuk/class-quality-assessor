@@ -638,7 +638,9 @@ def compute_features(video_path: str, work_dir: str, progress=None, vtt_path: st
     say("audio", "done", f"{hms(duration)} of audio")
 
     say("transcript", "running", "")
-    stt = transcribe(video, work_dir=work_dir)
+    # The detail of a "running" update is the share of the audio transcribed so far, as "42%".
+    stt = transcribe(video, work_dir=work_dir,
+                     on_progress=lambda f: say("transcript", "running", f"{f:.0%}"))
     segs = [s for s in stt["segments"] if s["text"].strip()]
     say("transcript", "done", f"{len(segs)} segments, language {stt['language']}")
 

@@ -7,7 +7,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from src import ingest, pipeline, report, usage
+from src import ingest, jobs, report, usage
 from src.common import VIDEO_EXTS
 from src.env import load_env
 from src.example import sample_result
@@ -23,9 +23,11 @@ GATE_TIP = {
     "warning": "A warning is shown for your attention. It does not lower the grade.",
     "not_judged": "This check could not be made on this recording, so it does not count either way.",
 }
-KEY_HELP = ("This demo includes 5 free AI reviews. After that, paste your own Anthropic API key to keep the AI "
+KEY_HELP = (f"This demo includes {usage.LIMIT} free AI reviews. After that, paste your own Anthropic API key to keep the AI "
             "review on. Your key is used only for this assessment and is never saved.")
 VTT_HELP = "If your recording came with a transcript file, add it for more accurate counts of who spoke."
+PRIVACY_LINE = "Your recording is deleted from this server as soon as the report is ready."
+MSG_NOTHING_CHOSEN = "Choose a recording or paste a link first."
 HOW_IT_WORKS = [
     ("1", "Measure the class", "Camera, lighting, sound, talk time, questions and key phrases are measured on "
                               "this server. The recording never leaves it."),
@@ -93,10 +95,22 @@ display:flex;align-items:center;justify-content:center}
 .coach p{margin:8px 0 0;font-size:14px}
 .band{background:#16202E;color:#fff;border-radius:14px;padding:24px;margin-top:8px}
 .band .eyebrow{color:#B9C2D0}.band p{color:#fff;font-size:16px;margin:8px 0 0}
-.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
-.chip{font-size:13px;border:1px solid var(--line);border-radius:999px;padding:4px 12px;color:var(--ink2);background:#fff;white-space:nowrap}
-.chip.done{color:var(--ok);border-color:var(--ok)}.chip.running{color:var(--accent);border-color:var(--accent);font-weight:700}
-.chip.failed,.chip.skipped{color:var(--warn);border-color:var(--warn)}
+.st-key-keylink{align-items:flex-end!important}
+.st-key-keylink .stButton,.st-key-keylink [data-testid="stButton"]{display:flex;justify-content:flex-end;width:100%}
+.st-key-keylink button{padding-right:0!important;text-align:right}
+.okline{color:var(--ok);font-size:14px;font-weight:700;overflow-wrap:anywhere}
+.uphint{display:none;color:var(--warn);font-size:13px;font-weight:700;margin-top:8px}
+body.cqa-uploading .uphint{display:block}
+body.cqa-uploading .st-key-assess button{pointer-events:none;opacity:.45}
+.prow{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:16px;align-items:center;padding:8px 0}
+.prow .pl{font-size:15px}.prow .pt{font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.prow.pending .pl{color:var(--none)}.prow.running .pl{font-weight:700}.prow.failed .pl{font-weight:700;color:var(--bad)}
+.pdot{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:15px;box-sizing:border-box}
+.pdot.done{background:var(--ok)}.pdot.failed{background:var(--bad)}.pdot.skipped{background:var(--none)}
+.pdot.pending{border:2px solid var(--line)}
+.pdot.running{border:3px solid #C9D2F6;border-top-color:var(--accent);animation:cqa-spin .9s linear infinite}
+@keyframes cqa-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.pdot.running{animation-duration:3s}}
 .step b{display:inline-flex;width:28px;height:28px;border-radius:50%;background:var(--accent);color:#fff;align-items:center;justify-content:center;margin-right:8px}
 .step .t{font-weight:700;font-size:15px}.step p{margin:8px 0 0;font-size:14px;color:var(--ink2)}
 .foot{text-align:center;color:var(--ink2);font-size:13px;margin-top:32px}
@@ -121,15 +135,99 @@ def plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
+# ---------------------------------------------------------------- the run in flight
+
+@st.cache_resource
+def _sweep_on_start() -> bool:
+    ingest.sweep()  # run folders that a crash or restart left behind
+    return True
+
+
+_sweep_on_start()
+
+
+def current_job() -> jobs.Job | None:
+    """This session's run. After a reload or reconnect the session is new, so the run is found
+    again by the id in the page address: the page re-attaches instead of starting over."""
+    job = st.session_state.get("job")
+    if job is None and "result" not in st.session_state:
+        job = jobs.get(st.query_params.get("run"))
+        if job is not None:
+            st.session_state["job"] = job
+    if job is not None and job.finished and job.result is not None:
+        st.session_state["result"] = job.result
+        st.session_state.pop("job", None)
+        return None
+    return job
+
+
+def size_text(n: int) -> str:
+    return f"{n / 1e6:.0f} MB" if n >= 1e6 else f"{max(1, round(n / 1e3))} KB"
+
+
+def _releaser(files: list):
+    """Streamlit keeps its own copy of each upload in memory; let go of it once ours is on disk."""
+    from streamlit.runtime import get_instance
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+    ctx = get_script_run_ctx()
+    ids = [f.file_id for f in files if f is not None]
+
+    def release() -> None:
+        try:
+            for file_id in ids:
+                get_instance().uploaded_file_mgr.remove_file(ctx.session_id, file_id)
+        except Exception:
+            pass  # the copy goes when the session ends anyway
+    return release
+
+
+def start_run() -> None:
+    """The button's click handler. It runs before the page redraws, so the page answers at once."""
+    n = st.session_state.get("uploader_n", 0)
+    upload, vtt_file = st.session_state.get(f"upload_{n}"), st.session_state.get(f"vtt_{n}")
+    link = (st.session_state.get("link") or "").strip()
+    held = st.session_state.get("job")
+    if held is not None and not held.finished:
+        return  # run guard: one run per session; a second click changes nothing
+    for k in ("result", "example", "job"):
+        st.session_state.pop(k, None)
+    if upload is None and not link:
+        st.session_state["result"] = {"error": MSG_NOTHING_CHOSEN}
+        return
+    source = f"Uploaded: {upload.name}, {size_text(upload.size)}" if upload is not None else "Recording from your link"
+    if vtt_file is not None:
+        source += f" · transcript: {vtt_file.name}, {size_text(vtt_file.size)}"
+    job = jobs.start_once(
+        st.session_state, upload=upload, upload_name=upload.name if upload is not None else "", link=link,
+        vtt=vtt_file, use_llm=bool(st.session_state.get("use_llm", True)),
+        api_key=(st.session_state.get("user_key") or "").strip(), source=source,
+        release=_releaser([upload, vtt_file]))
+    st.query_params["run"] = job.id
+    st.session_state["scroll_to"] = job.id
+    st.session_state["uploader_n"] = n + 1  # fresh, empty uploaders next time: to assess again, upload again
+    st.session_state["link"] = ""
+
+
+def try_again() -> None:
+    for k in ("result", "job"):
+        st.session_state.pop(k, None)
+    st.query_params.clear()
+
+
+job = current_job()
+running = job is not None and not job.finished
+
+
 # ---------------------------------------------------------------- header
 
-head_l, head_r = st.columns([3, 2], vertical_alignment="bottom")
-with head_l:
-    st.title("Class Quality Assessor")
-    html("<p class='sub'>Upload a class recording and get a grade, the evidence behind it, and what to coach next.</p>")
-with head_r:
-    if st.button("Optional: use your own Anthropic API key", type="tertiary", help=KEY_HELP):
-        st.session_state["show_key"] = not st.session_state.get("show_key", False)
+with st.container(key="head"):
+    head_l, head_r = st.columns([3, 2], vertical_alignment="center")
+    with head_l:
+        st.title("Class Quality Assessor")
+    with head_r, st.container(key="keylink"):
+        if st.button("Optional: use your own Anthropic API key", type="tertiary", help=KEY_HELP):
+            st.session_state["show_key"] = not st.session_state.get("show_key", False)
+html("<p class='sub'>Upload a class recording and get a grade, the evidence behind it, and what to coach next.</p>")
 if st.session_state.get("show_key"):
     st.text_input("Your Anthropic API key", type="password", key="user_key", help=KEY_HELP, placeholder="sk-ant-...")
     html(f"<div class='small'>{escape(KEY_HELP)}</div>")
@@ -137,64 +235,118 @@ if st.session_state.get("show_key"):
 
 # ---------------------------------------------------------------- input
 
-def chips(state: dict[str, str], estimate: str = "") -> str:
-    marks = {"done": "✓ ", "running": "● ", "failed": "! ", "skipped": "– ", "pending": ""}
-    row = "".join(f"<span class='chip {state[k]}'>{marks[state[k]]}{escape(label)}</span>" for k, label in pipeline.STEPS)
-    return f"<div class='chips'>{row}</div>" + (f"<div class='small' style='margin-top:8px'>{escape(estimate)}</div>" if estimate else "")
-
-
-def progress_ui(box, estimate: str):
-    state = {k: "pending" for k, _ in pipeline.STEPS}
-
-    def cb(step: str, status: str, detail: str = "") -> None:
-        state[step] = status
-        box.markdown(chips(state, estimate), unsafe_allow_html=True)
-    cb(pipeline.STEPS[0][0], "running")
-    return cb
-
+# While a file is still uploading the browser knows and the server does not, so the page itself
+# holds the button back and shows why.
+UPLOAD_WATCH = """<script>(function(){
+if (window.__cqaWatch) return; window.__cqaWatch = true;
+setInterval(function(){
+  var busy = !!document.querySelector('[data-testid="stFileChipIconSpinner"], [data-testid="stFileUploader"] [role="progressbar"]');
+  document.body.classList.toggle('cqa-uploading', busy);
+}, 250);})();</script>"""
 
 with st.container(border=True, key="card_input"):
-    in_l, in_r = st.columns(2, gap="medium")
-    with in_l:
-        upload = st.file_uploader("Class recording", type=[e.lstrip(".") for e in sorted(VIDEO_EXTS)],
-                                  help=f"Up to {ingest.MAX_UPLOAD_MB} MB. For a larger file, paste a link instead.")
-    with in_r:
-        link = st.text_input("or paste a link", placeholder="https://drive.google.com/file/d/...",
-                             help="A Google Drive share link or a direct link to a video file.")
-        html(f"<div class='small'>Drive files must be shared as \"Anyone with the link\". "
-             f"Uploads can be up to {ingest.MAX_UPLOAD_MB} MB.</div>")
-    vtt_file = st.file_uploader("Platform transcript (.vtt), optional", type=["vtt"], help=VTT_HELP)
-    run_l, run_r = st.columns([3, 1], vertical_alignment="center")
-    use_llm = run_l.toggle("AI review (second opinion and coaching, from short name-redacted excerpts)", value=True,
-                           help="Only a few short transcript excerpts with names replaced are sent. "
-                                "No audio, video or images ever leave this server.")
-    go = run_r.button("Assess class", type="primary", width="stretch")
-    progress_box = st.empty()
-    progress_box.markdown(f"<div class='small'>{escape(ingest.estimate_message(None))}</div>", unsafe_allow_html=True)
-
-if go:
-    for k in ("result", "example"):
-        st.session_state.pop(k, None)
-    if upload is None and not link.strip():
-        st.session_state["result"] = {"error": "Choose a recording or paste a link first."}
+    if running:
+        run_l, run_r = st.columns([3, 1], vertical_alignment="center")
+        with run_l:
+            html(f"<div class='okline'>✓ {escape(job.source)}</div>"
+                 f"<div class='small' style='margin-top:8px'>{escape(PRIVACY_LINE)}</div>")
+        run_r.button("Assessing...", type="primary", width="stretch", disabled=True, key="assess_busy")
     else:
-        try:
-            with st.spinner("Getting the recording..."):
-                ing = ingest.from_upload(upload.name, upload) if upload is not None else ingest.from_link(link)
-                if vtt_file is not None:
-                    ingest.attach_transcript(ing, vtt_file)
-            estimate = ingest.estimate_message(ingest.probe_duration(ing.path))
-            st.session_state["result"] = pipeline.assess(
-                ing, use_llm=use_llm, api_key=st.session_state.get("user_key", "").strip(),
-                progress=progress_ui(progress_box, estimate))
-        except ingest.IngestError as e:
-            st.session_state["result"] = {"error": str(e)}
-        except Exception as e:  # never a traceback on the page; the server log gets it
-            from src.log import log_failure
-            log_failure("page", e)
-            st.session_state["result"] = {"error": "Something went wrong while reading that recording. "
-                                                   "Please try again, or try another file."}
-        progress_box.empty()
+        n = st.session_state.setdefault("uploader_n", 0)
+        in_l, in_r = st.columns(2, gap="medium")
+        with in_l:
+            upload = st.file_uploader("Class recording", type=[e.lstrip(".") for e in sorted(VIDEO_EXTS)],
+                                      key=f"upload_{n}", max_upload_size=ingest.MAX_UPLOAD_MB,
+                                      help=f"Up to {ingest.MAX_UPLOAD_MB} MB. For a larger file, paste a link instead.")
+            if upload is not None:
+                html(f"<div class='okline'>✓ Uploaded: {escape(upload.name)}, {size_text(upload.size)}</div>")
+            else:
+                html(f"<div class='small' style='margin-bottom:12px'>Uploads can be up to {ingest.MAX_UPLOAD_MB} MB.</div>")
+        with in_r:
+            st.text_input("or paste a link", placeholder="https://drive.google.com/file/d/...", key="link",
+                          help="A Google Drive share link or a direct link to a video file.")
+            html("<div class='small'>Drive files must be shared as \"Anyone with the link\".</div>")
+        vtt_file = st.file_uploader("Platform transcript (.vtt), optional", type=["vtt"], help=VTT_HELP,
+                                    key=f"vtt_{n}", max_upload_size=ingest.MAX_VTT_MB)
+        if vtt_file is not None:
+            html(f"<div class='okline'>✓ Uploaded: {escape(vtt_file.name)}, {size_text(vtt_file.size)}</div>")
+        else:
+            html(f"<div class='small'>Transcript files can be up to {ingest.MAX_VTT_MB} MB.</div>")
+        run_l, run_r = st.columns([3, 1], vertical_alignment="center")
+        run_l.toggle("AI review (second opinion and coaching, from short name-redacted excerpts)", value=True,
+                     key="use_llm", help="Only a few short transcript excerpts with names replaced are sent. "
+                                         "No audio, video or images ever leave this server.")
+        run_r.button("Assess class", type="primary", width="stretch", key="assess", on_click=start_run)
+        html("<div class='uphint'>Still uploading. \"Assess class\" unlocks as soon as the upload has finished.</div>"
+             f"<div class='small' style='margin-top:8px'>{escape(PRIVACY_LINE)} "
+             f"{escape(ingest.estimate_message(None))}</div>")
+        st.html(UPLOAD_WATCH, unsafe_allow_javascript=True)
+
+
+# ---------------------------------------------------------------- progress card
+
+def took_text(seconds: float) -> str:
+    seconds = int(round(seconds))
+    return f"{seconds} s" if seconds < 60 else f"{seconds // 60} min {seconds % 60:02d} s"
+
+
+def left_text(seconds: float) -> str:
+    return "under a minute left" if seconds < 60 else f"about {round(seconds / 60)} min left"
+
+
+def progress_rows(snap: dict) -> str:
+    marks = {"done": "✓", "failed": "✕", "skipped": "–", "running": "", "pending": ""}
+    out = []
+    for r in snap["rows"]:
+        state, text, right = r["state"], r["label"], ""
+        if state == "running":
+            more = left_text(r["left"]) if r["left"] is not None and r["key"] != "get" else r["detail"]
+            text = f"{r['doing']}: {more}" if more else f"{r['doing']}..."
+        elif state == "done":
+            right = took_text(r["seconds"])
+        elif state == "skipped":
+            text = f"{r['label']}: {r['detail']}" if r["detail"] else f"{r['label']}: skipped"
+        elif state == "failed":
+            text = f"{r['doing']}: this step failed"
+        out.append(f"<div class='prow {state}'><div class='pdot {state}'>{marks[state]}</div>"
+                   f"<div class='pl'>{escape(text)}</div><div class='pt'>{escape(right)}</div></div>")
+    return "".join(out)
+
+
+def progress_card(snap: dict) -> None:
+    failed = bool(snap["error"])
+    with st.container(border=True, key="card_progress"):
+        html(f"<h3>{'The assessment stopped' if failed else 'Assessing your class'}</h3>")
+        html(progress_rows(snap))  # kept apart from the clock below, so the spinner is not redrawn every second
+        if failed:
+            notice(snap["error"], "err")
+            html(f"<div class='small' style='margin:8px 0'>Stopped after {took_text(snap['elapsed'])}. "
+                 "The recording has been deleted from this server; to try again, add it again.</div>")
+            st.button("Try again", type="primary", on_click=try_again, key="try_again")
+            return
+        st.progress(snap["overall"])
+        length = f" · {ingest.estimate_message(snap['duration_s'])}" if snap["duration_s"] else ""
+        html(f"<div class='small'><b>Elapsed {took_text(snap['elapsed'])}</b> · Keep this tab open{escape(length)}</div>")
+
+
+@st.fragment(run_every=1)
+def live_progress() -> None:
+    """Redraws once a second on its own, without rerunning the page or greying it out."""
+    live = st.session_state.get("job")
+    if live is None or live.finished:
+        st.rerun()  # the whole page: show the report, or the step that failed
+    progress_card(live.snapshot())
+
+
+if running:
+    live_progress()
+    if st.session_state.get("scroll_to") == job.id:  # once per run: bring the progress card into view
+        st.session_state.pop("scroll_to")
+        st.html(f"<script>/* {job.id[:8]} */setTimeout(function(){{var c=document.querySelector('.st-key-card_progress');"
+                "if(c)c.scrollIntoView({behavior:'smooth',block:'start'});},300);</script>",
+                unsafe_allow_javascript=True)
+elif job is not None:  # finished without a report
+    progress_card(job.snapshot())
 
 
 # ---------------------------------------------------------------- result page
@@ -381,7 +533,9 @@ if result and "error" in result:
     notice(result["error"], "err")
     result = None
 
-if st.session_state.get("example"):
+if job is not None:
+    pass  # a run in flight, or one that failed: the progress card is the page
+elif st.session_state.get("example"):
     ex_l, ex_r = st.columns([3, 1], vertical_alignment="center")
     ex_l.markdown("<div class='banner'>Example report with made-up data</div>", unsafe_allow_html=True)
     if ex_r.button("Close example", width="stretch"):

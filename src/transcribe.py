@@ -65,7 +65,9 @@ def detect_language(model, audio: np.ndarray, sr: int = 16000, windows: int = 5)
             "votes": {k: round(v, 2) for k, v in votes.items()}}
 
 
-def transcribe_audio(audio: np.ndarray, model_name: str = DEFAULT_MODEL, language: str | None = None) -> dict:
+def transcribe_audio(audio: np.ndarray, model_name: str = DEFAULT_MODEL, language: str | None = None,
+                     on_progress=None) -> dict:
+    """on_progress(fraction of the audio transcribed so far) is called as segments arrive."""
     t_load = time.time()
     model, batched = load_model(model_name)  # loaded once per process, then reused
     t0 = time.time()
@@ -76,9 +78,13 @@ def transcribe_audio(audio: np.ndarray, model_name: str = DEFAULT_MODEL, languag
     # per chunk, which is useless for timestamped evidence.
     segments, info = batched.transcribe(audio, language=det["language"], beam_size=1, batch_size=8,
                                         vad_filter=True, without_timestamps=False)
-    segs = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip(),
-             "avg_logprob": round(s.avg_logprob, 3), "no_speech_prob": round(s.no_speech_prob, 3)}
-            for s in segments]
+    total = max(len(audio) / 16000, 1.0)
+    segs = []
+    for s in segments:
+        segs.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip(),
+                     "avg_logprob": round(s.avg_logprob, 3), "no_speech_prob": round(s.no_speech_prob, 3)})
+        if on_progress:
+            on_progress(min(1.0, s.end / total))
     return {"model": model_name, "language": det["language"], "language_share": det["share"],
             "language_votes": det["votes"], "duration": round(len(audio) / 16000, 1),
             "speech_duration": round(info.duration_after_vad, 1),
@@ -89,12 +95,14 @@ def transcript_path(video: Path, model_name: str = DEFAULT_MODEL, work_dir: Path
     return cache_dir(video, work_dir) / f"transcript_{model_name}_v2.json"
 
 
-def transcribe(video: Path, model_name: str = DEFAULT_MODEL, work_dir: Path | str | None = None) -> dict:
+def transcribe(video: Path, model_name: str = DEFAULT_MODEL, work_dir: Path | str | None = None,
+               on_progress=None) -> dict:
     video = Path(video)
     out = transcript_path(video, model_name, work_dir)
     if out.exists():
         return json.loads(out.read_text(encoding="utf-8"))
-    result = transcribe_audio(read_wav(extract_audio(video, cache_dir(video, work_dir))), model_name)
+    result = transcribe_audio(read_wav(extract_audio(video, cache_dir(video, work_dir))), model_name,
+                              on_progress=on_progress)
     out.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return result
 

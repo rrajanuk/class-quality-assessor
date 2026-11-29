@@ -13,7 +13,7 @@ import threading
 
 from src.common import WORK_DIR
 
-LIMIT = int(os.environ.get("DEMO_AI_LIMIT", "5"))
+LIMIT = int(os.environ.get("DEMO_AI_LIMIT", "10"))
 LIMIT_MESSAGE = "The free trial limit for this demo has been reached. Add your own API key to continue."
 _PATH = WORK_DIR / "usage.json"
 _LOCK = threading.Lock()
