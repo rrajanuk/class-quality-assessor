@@ -122,7 +122,7 @@ Results on the ten samples (`python -m scripts.evaluate --vtt`), with no thresho
 - **Backdrop rule.** Built from a description of one backdrop design; a redesign would need the rule updated.
 - **Sampling.** One frame every 20 seconds: shorter events are missed.
 - **Name redaction** is heuristic and over-redacts on purpose.
-- **Speed and size.** Roughly 1 minute of processing per 4 minutes of video on a laptop CPU. Uploads are limited to 400 MB; larger files (up to 2000 MB) go through a link. Drive files must be shared as "Anyone with the link".
+- **Speed and size.** Roughly 1 minute of processing per 4 minutes of video on a laptop CPU. Uploads are limited to 400 MB; larger files (up to 600 MB) go through a link. Drive files must be shared as "Anyone with the link".
 - The "not applicable" option and the words-only tone anchors were added after the evaluation run and have not been re-evaluated.
 
 More detail, including the per-sample gate measurements, is in `docs/findings.md`.

@@ -21,9 +21,11 @@ def _latin(text: object) -> str:
         s = s.replace(a, b)
     # Malayalam, Hindi or any other script the font cannot draw: say so in English, never "????".
     s = _OTHER_SCRIPT.sub("[wording in another script]", s)
+    s = _CONTROL.sub(" ", s)
     return s.encode("latin-1", "replace").decode("latin-1")
 
 
+_CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")  # control characters have no place in a report
 _OTHER_SCRIPT = re.compile(r"[^\x00-\xff]+(?:[\s,.;:!?-]+[^\x00-\xff]+)*")
 PLATFORM = "from platform transcript"
 DEVICE_NOTE = ("Speaker labels come from the platform transcript. A label is a device or account, "

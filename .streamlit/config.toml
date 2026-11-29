@@ -1,6 +1,13 @@
+[global]
+developmentMode = false
+
 [server]
 maxUploadSize = 400
 fileWatcherType = "none"
+runOnSave = false
+enableXsrfProtection = true
+enableCORS = true
+enableStaticServing = false
 
 [browser]
 gatherUsageStats = false

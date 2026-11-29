@@ -3,7 +3,7 @@ FROM python:3.11-slim
 
 RUN useradd -m -u 1000 user
 USER user
-ENV HOME=/home/user PATH=/home/user/.local/bin:$PATH PYTHONUNBUFFERED=1
+ENV HOME=/home/user PATH=/home/user/.local/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR $HOME/app
 
 COPY --chown=user requirements.txt .
@@ -11,6 +11,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Fetch the speech model at build time so the first assessment does not wait for it.
 RUN python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8')"
+
+# The model is in the image now: at run time, load it from there and never go to the network for it.
+ENV HF_HUB_OFFLINE=1
 
 # Includes src/assets (face-detection model). data/, work/ and .env are excluded by .dockerignore.
 COPY --chown=user . .

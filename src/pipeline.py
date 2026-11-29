@@ -16,6 +16,7 @@ from typing import Callable
 from src import usage
 from src.common import WORK_DIR
 from src.explain import LLMUnavailable, review
+from src.log import mask_secrets
 
 # (key, label) in the order shown on the page.
 STEPS = [("audio", "Audio extracted"), ("transcript", "Transcribed"), ("video", "Video checked"),
@@ -116,8 +117,8 @@ def _ai_layer(result: dict, segs: list[dict], user_key: str, progress: Progress)
     except LLMUnavailable as e:
         if reserved:
             usage.release()
-        meta["ai_status"], meta["ai_note"] = "failed", str(e)
-        progress("ai", "failed", str(e))
+        meta["ai_status"], meta["ai_note"] = "failed", mask_secrets(str(e), key)
+        progress("ai", "failed", meta["ai_note"])
     except Exception:  # never leak a stack trace or key to the page
         if reserved:
             usage.release()

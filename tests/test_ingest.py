@@ -30,19 +30,25 @@ def test_upload_rejects_non_video_and_cleans_up(tmp_path, monkeypatch):
     with pytest.raises(ingest.IngestError):  # html renamed to .mp4
         ingest.from_upload("a.mp4", io.BytesIO(b"<html>sign in</html>"))
     assert not any((tmp_path / "incoming").glob("*"))
-    got = ingest.from_upload("a.mp4", io.BytesIO(b"\x00\x00\x00\x18ftypmp42" + b"0" * 100))
+    got = ingest.from_upload("a.mp4", io.BytesIO(_clip(tmp_path).read_bytes()))
     assert got.path.exists()
     got.cleanup()
     assert not got.path.exists()
 
 
-def test_probe_duration_and_estimate(tmp_path):
+def _clip(tmp_path):
+    """Two seconds of a test pattern: a real video file with no class data."""
     import subprocess
 
     import imageio_ffmpeg
     clip = tmp_path / "t.mp4"
-    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=2:s=64x64:r=5",
+    subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=2:s=64x64:r=5",
                     "-pix_fmt", "yuv420p", str(clip)], check=True)
+    return clip
+
+
+def test_probe_duration_and_estimate(tmp_path):
+    clip = _clip(tmp_path)
     assert 1.5 < ingest.probe_duration(clip) < 2.6
     assert ingest.probe_duration(tmp_path / "missing.mp4") is None
     assert "55 min long" in ingest.estimate_message(55 * 60) and "15 min" in ingest.estimate_message(55 * 60)

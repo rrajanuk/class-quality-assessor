@@ -51,7 +51,9 @@ def parse_vtt(path: Path) -> list[dict]:
 
 
 def looks_like_vtt(raw: str) -> bool:
-    return bool(_TIME.search(raw[:20000]))
+    """Judged by content, not by the file's name: text, the WEBVTT header, and at least one cue timing."""
+    head = raw[:20000]
+    return "\x00" not in head and head.lstrip("\ufeff").startswith("WEBVTT") and bool(_TIME.search(head))
 
 
 def roles(segs: list[dict]) -> dict[str, str]:

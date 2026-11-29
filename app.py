@@ -1,7 +1,7 @@
 """Class Quality Assessor: one Streamlit page. Run with `streamlit run app.py`."""
 from __future__ import annotations
 
-from html import escape
+from html import escape as _html_escape
 
 import altair as alt
 import pandas as pd
@@ -122,6 +122,13 @@ body.cqa-uploading .st-key-assess button{pointer-events:none;opacity:.45}
 </style>""", unsafe_allow_html=True)
 
 
+def escape(value: object, quote: bool = True) -> str:
+    """Text made safe to place inside the page's HTML. Every value that comes from a transcript,
+    a file name or the AI goes through here. Line breaks are folded into spaces as well: a blank
+    line would end the HTML block and let what follows be read as Markdown."""
+    return _html_escape(" ".join(str(value).split()), quote=quote)
+
+
 def html(markup: str) -> None:
     st.markdown(markup, unsafe_allow_html=True)
 
@@ -197,11 +204,15 @@ def start_run() -> None:
     source = f"Uploaded: {upload.name}, {size_text(upload.size)}" if upload is not None else "Recording from your link"
     if vtt_file is not None:
         source += f" · transcript: {vtt_file.name}, {size_text(vtt_file.size)}"
-    job = jobs.start_once(
-        st.session_state, upload=upload, upload_name=upload.name if upload is not None else "", link=link,
-        vtt=vtt_file, use_llm=bool(st.session_state.get("use_llm", True)),
-        api_key=(st.session_state.get("user_key") or "").strip(), source=source,
-        release=_releaser([upload, vtt_file]))
+    try:
+        job = jobs.start_once(
+            st.session_state, upload=upload, upload_name=upload.name if upload is not None else "", link=link,
+            vtt=vtt_file, use_llm=bool(st.session_state.get("use_llm", True)),
+            api_key=(st.session_state.get("user_key") or "").strip(), source=source,
+            release=_releaser([upload, vtt_file]))
+    except (jobs.Busy, ingest.IngestError) as e:   # busy server or low disk: nothing started, the form stays
+        st.session_state["result"] = {"error": str(e)}
+        return
     st.query_params["run"] = job.id
     st.session_state["scroll_to"] = job.id
     st.session_state["uploader_n"] = n + 1  # fresh, empty uploaders next time: to assess again, upload again
@@ -410,9 +421,9 @@ def criterion_row(c: dict, meta: dict, first: bool = False, full: bool = False) 
     ev = report.unique(c["evidence"])
     ai_line, ai_ev = report.ai_opinion(c, meta)
     ai = c.get("ai_score")
-    tag = (f"<span class='tag' title='AI second opinion, from transcript only'>AI: {ai}/{c['max']}</span>"
+    tag = (f"<span class='tag' title='AI second opinion, from transcript only'>AI: {escape(ai)}/{escape(c['max'])}</span>"
            if ai is not None and abs(ai - c["score"]) >= 2 else "")
-    html(f"<div class='crit{' first' if first else ''}'><div class='cscore'>{c['score']}/{c['max']}</div>"
+    html(f"<div class='crit{' first' if first else ''}'><div class='cscore'>{escape(c['score'])}/{escape(c['max'])}</div>"
          f"<div><span class='cname'>{escape(c['name'])}</span>{tag}{evidence_line(ev[0]) if ev else ''}</div></div>")
     more = "".join(evidence_line(e) for e in ev[1:])
     if ai_line:

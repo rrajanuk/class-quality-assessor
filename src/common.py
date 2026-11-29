@@ -12,6 +12,11 @@ WORK_DIR = ROOT / "work"
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi"}
 
+
+class RunStopped(BaseException):
+    """A run went past its time limit. Raised from the progress callback, so the stage in hand stops.
+    Not an Exception, so no `except Exception` on the way up can swallow it and let the run carry on."""
+
 # Folder name -> grade the app must output.
 LABELS = {
     "excellent": "Excellent",

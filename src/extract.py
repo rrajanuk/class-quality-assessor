@@ -20,6 +20,8 @@ from src.common import cache_dir
 FRAME_WIDTH = 1280
 FRAMES_DIR = "frames_fixed"   # frames at fixed timestamps; the same file always gives the same frames
 SHORT_CLIP_S = 600            # clips shorter than this are sampled twice as often
+FFMPEG_TIMEOUT_S = 900        # decoding the sound of a long class takes a minute or two; never this long
+LOCAL_ONLY = "file"           # the recording is one local file: the decoder may open nothing else
 
 
 def extract_audio(video: Path, out_dir: Path | None = None) -> Path:
@@ -28,9 +30,9 @@ def extract_audio(video: Path, out_dir: Path | None = None) -> Path:
     if wav.exists() and wav.stat().st_size > 1000:
         return wav
     tmp = wav.with_suffix(".part.wav")
-    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(video),
-           "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)]
-    subprocess.run(cmd, check=True)
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-nostdin", "-loglevel", "error", "-protocol_whitelist", LOCAL_ONLY,
+           "-i", str(video), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)]
+    subprocess.run(cmd, check=True, timeout=FFMPEG_TIMEOUT_S, stdin=subprocess.DEVNULL)
     tmp.replace(wav)
     return wav
 
@@ -50,7 +52,7 @@ def extract_frames(video: Path, every: float | None = None, out_dir: Path | None
         return index
     fdir.mkdir(parents=True, exist_ok=True)
     entries: list[dict] = []
-    with av.open(str(video)) as c:
+    with av.open(str(video), options={"protocol_whitelist": LOCAL_ONLY}) as c:
         stream = c.streams.video[0]
         stream.thread_type = "AUTO"
         duration = (c.duration or 0) / av.time_base
