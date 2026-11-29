@@ -64,3 +64,7 @@ Prompt (cleaned): update the UI for tutor max 35, gate `status`/`t`, `judged_by_
 - UI and PDF read gate `status` (pass/warning/fail/not_judged) and show `t`; "gates passed" counts only `pass`.
 - One live smoke call on a synthetic six-line transcript (no recording data): parsed first time, 2,513 in / 974 out tokens, about $0.0007. Cap raised from 1,400 to 1,800 output tokens for headroom. 24 tests pass.
 - Not measured by me: how many of the 12 recordings parse; that comes from session A's evaluation run.
+
+## 2026-11-29 [A] Face gate severity tier
+**Prompt:** Decision: add the severity tier. A face found in under 5% of tutor frames (never visible) caps at Poor; under 50% or dim stays capped at Average. Disclose in findings that the tier was added after seeing B441, as a severity distinction and not a fitted threshold. Rerun rules-only and update the table.
+**Did:** Added the tier and a test; disclosed it in `docs/findings.md` with the measured values (0% against 32% for the next lowest sample). Rules-only accuracy is now 8 of 10 exact, 9 of 10 within one grade, worst miss +2.

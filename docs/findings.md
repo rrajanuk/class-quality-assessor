@@ -19,8 +19,13 @@ some bright unsaturated area, almost no colour, some sharp edges.
 |---|---|---|
 | Branded background present | Backdrop in at least 10% of sampled frames | Grade capped at Poor |
 | Tutor camera on throughout | Longest stretch without a tutor frame under 15 min | Warning only, no cap |
-| Face visible and well lit | Face found in at least 50% of tutor frames, median face brightness at least 60/255 | Capped at Average |
+| Face visible and well lit | Face found in at least 50% of tutor frames, median face brightness at least 60/255 | Capped at Average; capped at Poor when a face is found in under 5% of tutor frames (never visible) |
 | Audio and video clear | Speech at least 20 dB above background, speech in at least 15% of the recording | Capped at Average |
+
+The "never visible" tier was added after seeing that B441 came out one grade high. It is a
+severity distinction (a face that is never on screen is a worse failure than one that is
+partly out of frame or dim), not a threshold fitted between samples: the measured values are
+0% for B441 and 32% for the next lowest, so any limit from 1% to 30% gives the same results.
 
 With fewer than 12 frames after the first minute the three visual gates report
 "not enough video to judge" and cap nothing.
@@ -76,9 +81,9 @@ Grade bands on the counted points: Excellent from 80%, Good from 60%, Average fr
 | B482_2026-09-02 | Poor | Poor | 0.44 | pass, pass, pass, pass |
 | B558_2026-09-05 | Poor | Good (+2) | 0.73 | pass, pass, pass, pass |
 | B392_2026-09-02 | Poor | Poor | 0.66 | fail, pass, pass, pass |
-| B441_2026-08-26 | Poor | Average (+1) | 0.52 | pass, warning, fail, pass |
+| B441_2026-08-26 | Poor | Poor | 0.52 | pass, warning, fail, pass |
 
-Exact 7 of 10, within one grade 9 of 10, worst miss +2. Demos: demo_english Good (0.66),
+Exact 8 of 10, within one grade 9 of 10, worst miss +2. Demos: demo_english Good (0.66),
 demo_malayalam Average (0.51).
 
 The misses:
@@ -87,8 +92,6 @@ The misses:
   is the case the AI judgements exist for.
 - **B552 (+1):** exactly on the Excellent boundary; the reviewer wanted a more pleasant
   interaction, again a soft quality.
-- **B441 (+1):** the tutor's face is never found, which caps the grade at Average; the label
-  is Poor.
 - B435_2026-07-25 is correct but sits exactly on the Good boundary (0.60).
 
 ## Accuracy: rules + AI judgements

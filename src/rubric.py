@@ -30,6 +30,8 @@ CAMERA_CAP = None
 FACE_MIN_SHARE = 0.50          # share of tutor frames in which a face is found
 LIGHT_MIN_FACE_LUMA = 60.0     # median brightness of the tutor's face region, 0-255
 LIGHT_CAP = "Average"
+FACE_NEVER_SHARE = 0.05        # below this the tutor's face is in effect never visible...
+FACE_NEVER_CAP = "Poor"        # ...which is a more severe failure than partly visible or dim
 AUDIO_MIN_SNR_DB = 20.0
 AUDIO_MIN_SPEECH_SHARE = 0.15
 AUDIO_CAP = "Average"
@@ -114,7 +116,11 @@ def _gates(f: dict) -> tuple[list[dict], str]:
         note = f"A face was found in {seen:.0%} of the frames showing the tutor's backdrop"
         if luma is not None:
             note += f"; face brightness {luma:.0f}/255 (median), dim in {v.get('tutor_face_dim_share') or 0:.0%} of them"
-        gate("Face visible and well lit", seen >= FACE_MIN_SHARE and (luma or 0) >= LIGHT_MIN_FACE_LUMA, note, LIGHT_CAP,
+        never = seen < FACE_NEVER_SHARE
+        if never:
+            note += "; the tutor's face is in effect never visible"
+        gate("Face visible and well lit", seen >= FACE_MIN_SHARE and (luma or 0) >= LIGHT_MIN_FACE_LUMA, note,
+             FACE_NEVER_CAP if never else LIGHT_CAP,
              (v.get("tutor_no_face_at") if seen < FACE_MIN_SHARE else v.get("tutor_dim_face_at")) or v.get("first_tutor_frame"))
     else:
         gate("Branded background present", False,

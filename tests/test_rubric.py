@@ -58,6 +58,14 @@ def test_camera_gap_is_a_warning_that_does_not_cap():
     assert r["meta"]["gate_cap"] == "Excellent" and "warning" in r["summary"]
 
 
+def test_face_never_visible_caps_at_poor_and_partly_visible_at_average():
+    f = _features()
+    f["visual"]["tutor_face_share"] = 0.3
+    assert score(f)["meta"]["gate_cap"] == "Average"
+    f["visual"]["tutor_face_share"] = 0.0
+    assert score(f)["meta"]["gate_cap"] == "Poor"
+
+
 def _stamps(r: dict) -> list[str]:
     crits = r["tutor"]["criteria"] + r["children"]["criteria"]
     return ([e["t"] for c in crits for e in c["evidence"]] + [p["t"] for p in r["coaching_points"]]
