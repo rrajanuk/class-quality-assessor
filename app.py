@@ -114,7 +114,18 @@ body.cqa-uploading .st-key-assess button{pointer-events:none;opacity:.45}
 .step b{display:inline-flex;width:28px;height:28px;border-radius:50%;background:var(--accent);color:#fff;align-items:center;justify-content:center;margin-right:8px}
 .step .t{font-weight:700;font-size:15px}.step p{margin:8px 0 0;font-size:14px;color:var(--ink2)}
 .foot{text-align:center;color:var(--ink2);font-size:13px;margin-top:32px}
-.banner{background:#EEF1FD;border:1px solid #C9D2F6;border-radius:8px;padding:8px 16px;font-weight:700;color:var(--accent)}
+.banner{background:#EEF1FD;border:1px solid #C9D2F6;border-radius:8px;padding:0 16px;font-weight:700;color:var(--accent);
+display:flex;align-items:center;min-height:42px;box-sizing:border-box;line-height:1.3}
+/* The example bar: banner and button in one row, same height, also on a narrow screen. */
+.st-key-example_bar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap!important;align-items:center!important;gap:8px}
+.st-key-example_bar [data-testid="stColumn"]{min-width:0!important}
+.st-key-example_bar [data-testid="stColumn"]:first-child{flex:1 1 0!important;width:auto!important}
+.st-key-example_bar [data-testid="stColumn"]:last-child{flex:0 0 auto!important;width:auto!important}
+.st-key-example_bar [data-testid="stMarkdownContainer"]{margin:0!important}
+.st-key-example_bar [data-testid="stMarkdownContainer"] p{margin:0}
+.st-key-example_bar button{min-height:42px!important;height:42px;white-space:nowrap;padding:0 20px!important}
+.st-key-card_save h3{margin:0 0 4px}
+.st-key-card_save button{min-height:44px}
 @media (max-width:760px){
 .g3,.g4{grid-template-columns:1fr}.g3.keep{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.keep .stat{padding:8px}.hdr{grid-template-columns:1fr;gap:16px}
 [class*="st-key-card"]{padding:16px!important}.block-container{padding-top:16px}
@@ -534,14 +545,18 @@ def render(result: dict, example: bool = False) -> None:
     with right:
         children_panel(result)
     coaching(result["coaching_points"])
-    note = result.get("reviewer_note") or ("A written reviewer note comes with the AI review, "
-                                           "which did not run for this assessment.")
+    note = result.get("reviewer_note") or report.NO_NOTE
     html(f"<div class='band'><div class='eyebrow'>Reviewer note</div><p>{escape(note)}</p></div>")
     html("<div style='height:8px'></div>")
-    d1, d2, _ = st.columns([1, 1, 2])
     name = "example-class-assessment" if example else "class-assessment"
-    d1.download_button("Download PDF report", report.to_pdf(result), f"{name}.pdf", "application/pdf", width="stretch")
-    d2.download_button("Download JSON", report.to_json(result), f"{name}.json", "application/json", width="stretch")
+    with st.container(border=True, key="card_save"):
+        html("<h3>Save this report</h3>"
+             "<div class='small'>This report is not kept after you leave this page. Download it now.</div>")
+        d1, d2, _ = st.columns([2, 2, 1])
+        d1.download_button("Download PDF report", report.to_pdf(result), f"{name}.pdf", "application/pdf",
+                           type="primary", icon=":material/picture_as_pdf:", width="stretch")
+        d2.download_button("Download data (JSON)", report.to_json(result), f"{name}.json", "application/json",
+                           type="secondary", icon=":material/data_object:", width="stretch")
     html("<div class='small'>" + ("This example uses made-up data. No recording was processed." if example else
          "Privacy: the recording, any transcript file and everything derived from them have been deleted from this server.")
          + "</div>")
@@ -566,11 +581,12 @@ if result and "error" in result:
 if job is not None:
     pass  # a run in flight, or one that failed: the progress card is the page
 elif st.session_state.get("example"):
-    ex_l, ex_r = st.columns([3, 1], vertical_alignment="center")
-    ex_l.markdown("<div class='banner'>Example report with made-up data</div>", unsafe_allow_html=True)
-    if ex_r.button("Close example", width="stretch"):
-        st.session_state.pop("example", None)
-        st.rerun()
+    with st.container(key="example_bar"):
+        ex_l, ex_r = st.columns([3, 1], vertical_alignment="center")
+        ex_l.markdown("<div class='banner'>Example report with made-up data</div>", unsafe_allow_html=True)
+        if ex_r.button("Close example", width="stretch"):
+            st.session_state.pop("example", None)
+            st.rerun()
     render(sample_result(), example=True)
 elif result:
     render(result)
