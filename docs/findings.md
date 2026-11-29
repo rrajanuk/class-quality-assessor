@@ -1,7 +1,9 @@
 # Findings from the ten graded samples
 
-Samples are named by batch ID and date only. All measurements were made on this machine;
-no frame was viewed by the AI assistant (layout and backdrop were described in words by a person).
+Samples are named by batch ID and date only. All measurements were made on this machine.
+The build sessions never viewed frames; layout and backdrop were described to them in words.
+The contact sheet was shown once to the separate planning assistant before the backdrop detector
+was written; no frames were used after that.
 
 ## Dataset
 

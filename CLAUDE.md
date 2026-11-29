@@ -111,7 +111,9 @@ Guidance:
 3. **LLM layer on redacted excerpts (behind an on/off switch).** Send only the first ~5 minutes, the last ~5 minutes, and the question stretches, after `redact.py`. Model: `claude-haiku-5-5`. The LLM returns:
    - **Judgements** on four soft criteria, each 0-5 with timestamps from the excerpts: `intro_rapport`, `new_joiner_welcome`, `energy_warmth`, `conclusion`.
    - Coaching points and the reviewer note, citing only timestamps and measurements it was given.
-4. **Combining.** `rubric.apply_judgements(result, judgements)` replaces the rules' estimates for those four criteria with the LLM's scores and recomputes the grade. Gates still cap the grade. Without the LLM, the rules' own estimates are used and the result says so.
+4. **Combining (decided after evaluation).** The grade comes from the rules and gates only. The AI's four soft scores are shown as an "AI second opinion (from transcript only)" with a note when they disagree with the rules; they do not change the grade by default. `apply_judgements` stays in the code behind `AI_AFFECTS_GRADE` (default `false`) so the experiment can be rerun.
+   Evidence: on the ten samples, rules only gave 8/10 exact and 9/10 within one; rules + AI scores gave 5/10 and 8/10. The AI scored low and nearly flat (tone 2/5 on ten of twelve, judged from text without hearing a voice; new joiners 1/5 on ten of twelve when none appeared). Caveat: the rules were designed while looking at these samples, the AI scored blind, so the rules' figure is optimistic.
+   The AI marks a soft criterion "not applicable" when the excerpts give nothing to judge (for example no new joiner present).
 
 Why: on the samples, rule-based tutor and children scores cluster in a narrow band (about 0.66-0.74) and do not separate the grades; the gates do. The reviewers' notes for non-gated cases (for example B558: weak intro and conclusion, no time for new joiners, low energy) are about soft qualities that need judgement. Measure facts locally; let the AI judge only what needs judgement.
 
