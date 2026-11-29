@@ -25,7 +25,7 @@ python -m src.pipeline path/to/class.mp4              # command line, prints the
 python -m pytest tests -q
 ```
 
-**Hosting (Hugging Face Space, Docker SDK):** the `Dockerfile` and the front matter above are all a Space needs. Push this repo to a Space, then add `LLM_API_KEY` (and optionally `LLM_MODEL`, `DEMO_AI_LIMIT`) under Settings > Secrets. ffmpeg comes from the `imageio-ffmpeg` pip package and the face-detection model is in `src/assets/`, so there is nothing else to install. Free-tier disk is ephemeral, which suits the delete-after-processing rule.
+**Hosting (Docker on a VPS):** `scripts/deploy_vps.sh` pulls the repo, builds the image and replaces only the `class-assessor` container, published on `127.0.0.1:3025` for a reverse proxy (Caddy) to serve over HTTPS. The container has a 3 GB memory and 3 CPU limit, and reads `LLM_API_KEY`, `LLM_MODEL` and `DEMO_AI_LIMIT` from a `.env` file kept on the server (never in the repo). ffmpeg comes from the `imageio-ffmpeg` pip package and the face-detection model is in `src/assets/`, so there is nothing else to install. The container's disk is ephemeral, which suits the delete-after-processing rule. The same `Dockerfile` also works as a Hugging Face Docker Space (front matter above); there, add `--server.enableCORS=false --server.enableXsrfProtection=false` to the start command.
 
 Environment variables (never commit real values): `LLM_API_KEY` (the demo's shared key), `LLM_MODEL` (default `claude-haiku-5-5`), `DEMO_AI_LIMIT` (default 5).
 

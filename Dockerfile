@@ -1,4 +1,4 @@
-# Hugging Face Space (SDK: docker). Also runs anywhere: docker build -t cqa . && docker run -p 8501:8501 cqa
+# Runs anywhere (VPS behind a reverse proxy, or a Hugging Face Docker Space): docker build -t cqa . && docker run -p 8501:8501 cqa
 FROM python:3.11-slim
 
 RUN useradd -m -u 1000 user
@@ -17,6 +17,7 @@ COPY --chown=user . .
 RUN mkdir -p work
 
 EXPOSE 8501
-# CORS/XSRF protection is off because Spaces serve the app inside an iframe; uploads fail otherwise.
-CMD ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0", \
-     "--server.enableCORS=false", "--server.enableXsrfProtection=false"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s   CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=4)"
+# CORS and XSRF stay at Streamlit's defaults (on): behind Caddy the page, uploads and websocket share one origin.
+# Hugging Face Spaces (iframe) needed them off; if you deploy there again, add the two flags back.
+CMD ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0", "--server.headless=true"]
