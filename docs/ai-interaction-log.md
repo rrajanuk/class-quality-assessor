@@ -68,3 +68,8 @@ Prompt (cleaned): update the UI for tutor max 35, gate `status`/`t`, `judged_by_
 ## 2026-11-29 [A] Face gate severity tier
 **Prompt:** Decision: add the severity tier. A face found in under 5% of tutor frames (never visible) caps at Poor; under 50% or dim stays capped at Average. Disclose in findings that the tier was added after seeing B441, as a severity distinction and not a fitted threshold. Rerun rules-only and update the table.
 **Did:** Added the tier and a test; disclosed it in `docs/findings.md` with the measured values (0% against 32% for the next lowest sample). Rules-only accuracy is now 8 of 10 exact, 9 of 10 within one grade, worst miss +2.
+
+## 2026-11-29 [A] Final evaluation in both modes
+**Prompt:** B's review() fix is committed. Run the evaluation with fresh AI reviews on the ten graded samples and two demos; report both tables, how many replies parsed first time, tokens and cost, and whether B558 moved. Do not change any threshold after seeing the AI results. Fill the rules + AI section of findings, put both tables in the README, run tests, commit and push.
+**Did:** All 12 replies parsed first time (70,688 tokens in, 13,063 out). Rules only: 8 of 10 exact, 9 of 10 within one grade. Rules + AI: 5 of 10 exact, 8 of 10 within one grade. B558 moved one grade the right way (Good to Average, label Poor). Wrote both tables into `docs/findings.md` and the README's accuracy section.
+**Findings:** the AI's scores are low and nearly flat (tone 2 for ten of twelve, new joiners 1 almost everywhere), so they pull good and excellent classes down. Reported as is; nothing tuned.

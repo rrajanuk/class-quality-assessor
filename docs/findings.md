@@ -96,7 +96,44 @@ The misses:
 
 ## Accuracy: rules + AI judgements
 
-*To be filled in after the full run of `python -m scripts.evaluate --llm --fresh`.*
+The AI review (`claude-haiku-5-5`) saw only short, name-redacted transcript excerpts and
+measurements. It was never shown the grade, the label, or the rules' scores. Its 0-5 scores for
+the four soft criteria replace the rules' estimates and the grade is recomputed with the same
+bands and gates. No threshold was changed after seeing these results.
+
+| Sample | Label | Rules only | Rules + AI | AI scores (intro, new joiners, tone, conclusion) |
+|---|---|---|---|---|
+| B472_2026-08-24 | Excellent | Excellent | Average (-2) | 3, 1, 2, 2 |
+| B491_2026-06-29 | Excellent | Excellent | Good (-1) | 3, 3, 2, 3 |
+| B435_2026-07-25 | Good | Good | Poor (-2) | 3, 1, 2, 1 |
+| B552_2026-09-02 | Good | Excellent (+1) | Average (-1) | 1, 1, 2, 3 |
+| B435_2026-08-28 | Average | Average | Average | 3, 1, 2, 3 |
+| B516_2026-09-03 | Average | Average | Average | 2, 1, 2, 3 |
+| B482_2026-09-02 | Poor | Poor | Poor | 1, 1, 2, 3 |
+| B558_2026-09-05 | Poor | Good (+2) | Average (+1) | 4, not scored, 3, 1 |
+| B392_2026-09-02 | Poor | Poor | Poor | 2, 1, 3, 3 |
+| B441_2026-08-26 | Poor | Poor | Poor | 1, 1, 2, 1 |
+| **Exact / within one grade** | | **8 of 10 / 9 of 10** | **5 of 10 / 8 of 10** | |
+
+Demos: demo_english Average (rules only: Good), demo_malayalam Poor (rules only: Average).
+All 12 replies parsed first time, with no retries. Tokens for the 12 reviews: 70,688 in and
+13,063 out, about 5,900 in and 1,100 out per recording.
+
+What this shows:
+- **The AI judgements make the grade worse on these samples, not better.** Its scores are low
+  and nearly flat: tone is 2 for ten of twelve recordings, including both Excellent ones, and
+  "new joiners" is 1 almost everywhere, most likely because no new joiner appears in the
+  excerpts, which then counts against the class. Low scores for everyone push good classes
+  down a grade or two with the bands as they are.
+- **B558 moved the right way**, from Good to Average (label Poor): the AI gave its conclusion
+  1 of 5, matching the reviewer. It still scored the introduction 4 where the reviewer wanted a
+  better one.
+- The AI works from a rough transcript of three to eight excerpts. It cannot hear tone of voice,
+  so "energetic and pleasant" is judged from wording alone.
+- The gated samples are unaffected: gates decide those grades in both modes.
+
+The bands were set for the rules' scores. They were deliberately not re-fitted to the AI's
+harsher scale, because ten samples cannot support that.
 
 ## Limitations
 

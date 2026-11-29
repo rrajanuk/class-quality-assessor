@@ -54,7 +54,24 @@ The hosted demo uses a shared key for a fixed number of AI-assisted assessments 
 
 ## Accuracy on the ten labelled samples
 
-_Placeholder: Session A pastes the output of `scripts/evaluate.py` here, misses included._
+Output of `python -m scripts.evaluate --llm --fresh`. The AI review saw only name-redacted excerpts and measurements, never the grade. No threshold was changed after seeing the AI results. Details are in `docs/findings.md`.
+
+| Sample | Label | Rules only | Rules + AI | AI scores (intro, new joiners, tone, conclusion) |
+|---|---|---|---|---|
+| B472_2026-08-24 | Excellent | Excellent | Average (-2) | 3, 1, 2, 2 |
+| B491_2026-06-29 | Excellent | Excellent | Good (-1) | 3, 3, 2, 3 |
+| B435_2026-07-25 | Good | Good | Poor (-2) | 3, 1, 2, 1 |
+| B552_2026-09-02 | Good | Excellent (+1) | Average (-1) | 1, 1, 2, 3 |
+| B435_2026-08-28 | Average | Average | Average | 3, 1, 2, 3 |
+| B516_2026-09-03 | Average | Average | Average | 2, 1, 2, 3 |
+| B482_2026-09-02 | Poor | Poor | Poor | 1, 1, 2, 3 |
+| B558_2026-09-05 | Poor | Good (+2) | Average (+1) | 4, not scored, 3, 1 |
+| B392_2026-09-02 | Poor | Poor | Poor | 2, 1, 3, 3 |
+| B441_2026-08-26 | Poor | Poor | Poor | 1, 1, 2, 1 |
+| **Exact / within one grade** | | **8 of 10 / 9 of 10** | **5 of 10 / 8 of 10** | |
+
+Rules only misses two classes whose faults are soft qualities the wording does not show: B558 (weak introduction and conclusion, low energy) and B552 (wanted a more pleasant interaction, and exactly on a band edge).
+With AI judgements B558 improves by one grade, but the AI scores every class low on tone and new joiners, which pulls four good or excellent classes down; on these ten samples the rules-only grade is the more accurate one.
 
 ## Limitations
 

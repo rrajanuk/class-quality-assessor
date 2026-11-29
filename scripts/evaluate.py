@@ -46,6 +46,9 @@ def _table(title: str, pairs: list) -> None:
               f"{sum(abs(d) <= 1 for d in diffs)}/{len(diffs)}, worst miss {max(diffs, key=abs):+d}")
 
 
+TOKENS = {"calls": 0, "input_tokens": 0, "output_tokens": 0}  # last attempt of each fresh call
+
+
 def _judgements(rec, result: dict, key: str, fresh: bool) -> dict | None:
     """AI judgements for one sample, from the cache in work/ or one call to review()."""
     from src.explain import LAST_USAGE, LLMUnavailable, review
@@ -58,6 +61,9 @@ def _judgements(rec, result: dict, key: str, fresh: bool) -> dict | None:
         print(f"  {rec.rid}: no AI review ({e})")
         return None
     path.write_text(json.dumps(out["judgements"]))
+    TOKENS["calls"] += 1
+    for k in ("input_tokens", "output_tokens"):
+        TOKENS[k] += LAST_USAGE.get(k, 0)
     print(f"  {rec.rid}: {out['excerpts_sent']} excerpts sent, tokens {dict(LAST_USAGE)}")
     return out["judgements"]
 
@@ -83,6 +89,9 @@ def main() -> None:
         if j:
             print(f"  {rec.rid}: " + ", ".join(f"{k} {j[k]['score']}" if k in j else f"{k} -" for k in SOFT))
     _table("RULES + AI JUDGEMENTS (* = scored by the AI review)", both)
+    from src.explain import PARSE_LOG
+    print(f"fresh AI reviews {TOKENS['calls']}, unusable replies (retried) {len(PARSE_LOG)}, "
+          f"tokens in {TOKENS['input_tokens']}, out {TOKENS['output_tokens']} (a retried call counts its last attempt only)")
 
 
 if __name__ == "__main__":
