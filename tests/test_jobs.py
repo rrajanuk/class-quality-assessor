@@ -167,14 +167,17 @@ def test_page_reruns_and_reloads_attach_to_the_run_instead_of_starting_another(f
     gate.set()
     _wait(job)
     at.run()
-    assert "class='badge'" in _text(at) and "Assess class" in _labels(at)
-    assert "How it works" not in _text(at)
+    assert "class='badge'" in _text(at) and "How it works" not in _text(at)
+    assert "Assess another recording" in _labels(at) and "Assess class" not in _labels(at)   # one button, no input card
     reloaded.run()
     assert "class='badge'" in _text(reloaded)
     assert len(calls) == 1
+    next(b for b in at.button if b.key == "assess_another").click().run()
+    assert "How it works" in _text(at) and "Assess class" in _labels(at)
+    assert "class='badge'" not in _text(at) and at.session_state["link"] == ""
 
 
-def test_page_shows_the_failed_step_a_plain_reason_and_try_again(fake_run):
+def test_page_shows_the_failed_step_a_plain_reason_and_one_button(fake_run):
     gate, calls = fake_run
     gate.fail = True
     gate.set()
@@ -187,7 +190,8 @@ def test_page_shows_the_failed_step_a_plain_reason_and_try_again(fake_run):
     assert "The assessment stopped" in text and "this step failed" in text
     assert "could not be analysed" in text and "Error" not in text and "Traceback" not in text
     assert "How it works" not in text
-    next(b for b in at.button if b.key == "try_again").click().run()
+    assert "Assess another recording" in _labels(at) and "Assess class" not in _labels(at)
+    next(b for b in at.button if b.key == "assess_another").click().run()
     assert "How it works" in _text(at) and "Assess class" in _labels(at)
 
 

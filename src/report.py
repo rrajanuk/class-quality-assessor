@@ -61,6 +61,21 @@ def duration_text(seconds: float) -> str:
     return f"{int(seconds) // 60} min"
 
 
+def talk_text(seconds: float) -> str:
+    """Talk time in minutes, for the list of who spoke."""
+    return "under 1 min" if seconds < 45 else f"about {max(1, round(seconds / 60))} min"
+
+
+def one_to_one(children: dict) -> bool:
+    return children.get("class_type") == "one_to_one"
+
+
+def sources_text(meta: dict) -> str:
+    """Where the words and the speaker labels came from, for the line under the summary."""
+    speakers = "the platform transcript" if meta.get("speaker_source") == "platform transcript" else "the sound (estimate)"
+    return f"words from our {meta.get('transcript_source', 'speech-to-text')}, speakers from {speakers}"
+
+
 class _Pdf(FPDF):
     def heading(self, text: str) -> None:
         self.ln(2)
@@ -126,6 +141,7 @@ def to_pdf(result: dict) -> bytes:
              f"Compliance gates passed {passed}/{len(result['gates'])}   |   Duration {duration_text(meta['duration_s'])}   |   "
              + (f"Language: {meta['language_name']}   |   " if meta.get("language_name") else "")
              + f"Grade basis: {meta.get('grade_basis', 'rules only')}")
+    pdf.para(f"Sources: {sources_text(meta)}.")
 
     pdf.heading("Compliance gates")
     for g in result["gates"]:
@@ -149,9 +165,13 @@ def to_pdf(result: dict) -> bytes:
     pdf.heading(f"Children's experience ({children_label(ch)})")
     if ch.get("reliability") == PLATFORM:
         pdf.para(DEVICE_NOTE)
-    pdf.para(f"Talk share {ch['talk_share']:.0%}; children who spoke: {ch['distinct_speakers']}")
+    if one_to_one(ch):
+        pdf.para(f"One-to-one class. Talk share {ch['talk_share']:.0%}. Any other voice may be a parent, "
+                 "so it is listed as Other speaker.")
+    else:
+        pdf.para(f"Talk share {ch['talk_share']:.0%}; children who spoke: {ch['distinct_speakers']}")
     for d in ch["turn_distribution"]:
-        pdf.para(f"  {speaker_name(d['speaker'])}: {d['turns']} turns, {d['seconds']} s")
+        pdf.para(f"  {speaker_name(d['speaker'])}: {d['turns']} turns, {talk_text(d['seconds'])}")
     if ch.get("trend"):
         pdf.para(ch["trend"])
     for c in ch.get("criteria", []):

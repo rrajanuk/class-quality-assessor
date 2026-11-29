@@ -279,7 +279,7 @@ RX = {
     "praise": r"\b(very good|good job|great job|well done|excellent|superb?|brilliant|awesome|fantastic|wonderful|perfect"
               r"|good (try|attempt|answer|thinking|move|boy|girl|one)|nice (try|move|one|answer)|correct|exactly|that's right"
               r"|clap|amazing|great|proud of you)\b",
-    "homework": r"\b(home ?work|assignment|worksheet|practice (it|this|these|at home|puzzles)|i('ll| will) (send|share|post|give)"
+    "homework": r"\b(home ?work|assignment|worksheet|practice (it|this|these|at home|puzzles)|puzzles? to solve"
                 r"|sen[dt] (it |you |that )?(in|to|on) (the )?(group|whatsapp)|in the group)\b",
     "goodbye": r"\b(bye|good ?night|see you|take care|thank you (all|everyone|so much|children|kids))",
     "recap": r"\b(next class|next session|that's (all|it) for today|any (doubts?|questions?)"
@@ -389,6 +389,21 @@ _ML_QUESTION_ENDING = "[ഀ-ൿ](?:ാണോ|ല്ലേ)(?![ഀ-ൿ])"
 _QUESTION_WORD = re.compile("|".join(_language_rx("question") + [_ML_QUESTION_ENDING]), re.I)
 _WORD = re.compile(r"[A-Za-z][A-Za-z']+")
 
+# "I will give / send / share / post" is a promise of anything. It counts as homework only
+# with a homework word in the same line or one next to it.
+_PROMISE = re.compile(r"\bi('ll| will) (send|share|post|give)\b", re.I)
+_HOMEWORK_WORD = re.compile("|".join([r"\b(home ?work|practi[cs]e|worksheets?|assignments?|puzzles? to solve)\b"]
+                                     + _language_rx("homework")), re.I)
+PROMISE_NEAR_S = 20            # a neighbouring line counts when it is this close in time
+
+# A statement with a tag on the end ("..., okay?", "right?") checks that the children are
+# following. It is counted as a check-in, not as a question put to a child.
+_TAG = re.compile(r"(?:^|[\s,;:\-])(okay|ok|right|alright|all right|understood|understand|clear|got it|isn't it|is it"
+                  r"|yes|yeah|no|correct|fine|sure|see|na|haan?)\W*$", re.I)
+_SENTENCE_END = re.compile(r"[.!?…]+")
+PARENT_TALK = re.compile(r"\b(parents?|mother|father|mom|mum|mummy|dad|daddy|amma|achan|timings?|schedule|reschedul\w*"
+                         r"|slot|batch|fees?|payment|holiday|leave|next week)\b", re.I)
+
 
 def count_words(text: str) -> int:
     """English words as before, plus each run of Malayalam or Devanagari letters as one word."""
@@ -423,9 +438,51 @@ def _hits(segs: list[dict], key: str, t0: float = 0.0, t1: float = 1e9) -> list[
     return [s for s in segs if t0 <= s["start"] < t1 and RX[key].search(normalise(s["text"]))]
 
 
+def question_kind(text: str) -> str:
+    """"question", "check_in" or "". A question has a question mark, or a Malayalam or Hindi
+    question word (speech-to-text often drops the mark). A line whose only question marks close
+    a tag ("..., okay?", "right?") is a check-in."""
+    text = normalise(text)
+    if _QUESTION_WORD.search(text):
+        return "question"
+    if "?" not in text:
+        return ""
+    start = 0
+    for m in _SENTENCE_END.finditer(text):
+        sentence, start = text[start:m.start()].strip(), m.end()
+        if "?" in m.group(0) and (_WH.match(sentence) or not _TAG.search(sentence)):
+            return "question"
+    return "check_in"
+
+
 def _is_question(text: str) -> bool:
-    """A question mark, or a Malayalam or Hindi question word (speech-to-text often drops the mark)."""
-    return "?" in text or bool(_QUESTION_WORD.search(normalise(text)))
+    return question_kind(text) == "question"
+
+
+def homework_hits(segs: list[dict], t0: float = 0.0, bare: list | None = None) -> list[tuple[dict, str]]:
+    """(line, matched wording) for each homework mention from t0 on. A bare "I will give" does
+    not count; with a homework word in the same line or one next to it, it does. The bare ones
+    are added to `bare` when a list is passed."""
+    out = []
+    for i, s in enumerate(segs):
+        if s["start"] < t0:
+            continue
+        text = normalise(s["text"])
+        m = RX["homework"].search(text)
+        if m:
+            out.append((s, m.group(0).lower()))
+            continue
+        promise = _PROMISE.search(text)
+        if not promise:
+            continue
+        near = [n for n in segs[max(0, i - 1): i + 2]
+                if n["start"] - s["end"] < PROMISE_NEAR_S and s["start"] - n["end"] < PROMISE_NEAR_S]
+        word = next((w for w in (_HOMEWORK_WORD.search(normalise(n["text"])) for n in near) if w), None)
+        if word:
+            out.append((s, f"{promise.group(0).lower()} ... {word.group(0).lower()}"))
+        elif bare is not None:
+            bare.append((s, promise.group(0).lower()))
+    return out
 
 
 def _capitalised_names(segs: list[dict], min_count: int = 3) -> dict[str, int]:
@@ -470,8 +527,10 @@ def transcript_features(segs: list[dict], duration: float) -> dict:
     rapport_open = _hits(tsegs, "rapport", first, max(open_end, first + 1))
     questions = [s for s in tsegs if _is_question(s["text"])]
     praise = _hits(tsegs, "praise")
-    hw_last5, wrap_last5 = _hits(tsegs, "homework", last5), _hits(tsegs, "wrapup", last5)
-    hw_any = _hits(tsegs, "homework")
+    wrap_last5 = _hits(tsegs, "wrapup", last5)
+    hw_any = [s for s, _ in homework_hits(tsegs)]
+    hw_last5 = [s for s in hw_any if s["start"] >= last5]
+    check_ins = [s for s in tsegs if question_kind(s["text"]) == "check_in"]
     words = lambda ss: sum(count_words(s["text"]) for s in ss)  # noqa: E731
 
     out = {
@@ -489,6 +548,7 @@ def transcript_features(segs: list[dict], duration: float) -> dict:
         "rapport_times": [hms(s["start"]) for s in _hits(tsegs, "rapport")[:8]],
         "questions": len(questions),
         "questions_per_min": round(len(questions) / minutes, 2),
+        "check_ins": len(check_ins),
         "praise": len(praise),
         "praise_per_10min": round(len(praise) / minutes * 10, 1),
         "encourage_per_10min": round(len(_hits(tsegs, "encourage_try")) / minutes * 10, 1),
@@ -575,7 +635,15 @@ def _evidence(segs: list[dict]) -> dict:
             if m:
                 hits.append({"t": hms(s["start"]), "s": round(s["start"]), "phrase": m.group(0).lower()})
         out[key] = hits
-    out["question"] = [{"t": hms(s["start"]), "s": round(s["start"])} for s in segs if _is_question(s["text"])]
+    bare: list = []
+    out["homework"] = [{"t": hms(s["start"]), "s": round(s["start"]), "phrase": phrase}
+                       for s, phrase in homework_hits(segs, bare=bare)]
+    out["promise"] = [{"t": hms(s["start"]), "s": round(s["start"]), "phrase": phrase} for s, phrase in bare]
+    kinds = [(s, question_kind(s["text"])) for s in segs]
+    out["question"] = [{"t": hms(s["start"]), "s": round(s["start"])} for s, k in kinds if k == "question"]
+    out["check_in"] = [{"t": hms(s["start"]), "s": round(s["start"])} for s, k in kinds if k == "check_in"]
+    out["parent_talk"] = [{"t": hms(s["start"]), "s": round(s["start"])} for s in segs if PARENT_TALK.search(s["text"])]
+    out["last_speech_s"] = round(segs[-1]["end"]) if segs else 0
     return out
 
 

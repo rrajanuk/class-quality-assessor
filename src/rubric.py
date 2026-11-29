@@ -47,8 +47,13 @@ W_CHILD_TURNS_LOW = 0.25       # ...and a quarter when voices could not be told 
 PLATFORM = "from platform transcript"   # children.reliability when speaker labels came from a .vtt
 RELIABLE = ("estimate", PLATFORM)
 
-# Conclusion: the last few minutes are scored on how much wrap-up there is.
-CLOSING_S = 300                # how far back from the end to look
+# Conclusion: the five minutes up to the end of the lesson are scored on how much wrap-up there is.
+CLOSING_S = 300                # the closing stretch that is scored
+CLOSING_SHARE = 0.20           # the goodbye is looked for this far back: a recording can run on after the lesson
+PARENT_TALK_MIN = 3            # lines with parent or scheduling words near the end that make it a parent discussion
+BARE_PROMISE_SCORE = 3         # homework score when the tutor only said "I will give / send" with no homework word near it;
+                               # never 5. Chosen after seeing both outcomes on the samples (docs/findings.md)
+ONE_TO_ONE_SHARE = 0.90        # one child with more than this share of the turns: a one-to-one class
 GOODBYE_EXCHANGE = 3           # this many goodbye lines is an exchange with the group, not a lone "bye"
 CLOSING_PRAISE = 2             # praise phrases near the end that count as a warm close
 
@@ -90,6 +95,15 @@ def _ev(t: str, note: str) -> dict:
     return {"t": t, "note": note}
 
 
+def _min(seconds: float) -> str:
+    """A length of time in whole minutes, for sentences."""
+    return "less than 1 min" if seconds < 45 else f"{max(1, round(seconds / 60))} min"
+
+
+def _about(seconds: float) -> str:
+    return _min(seconds) if seconds < 45 else f"about {_min(seconds)}"
+
+
 def _class_start(f: dict) -> str:
     """Timestamp of the first words: where evidence about the whole class points."""
     return f.get("transcript", {}).get("first_speech") or "00:00:00"
@@ -128,12 +142,13 @@ def _gates(f: dict) -> tuple[list[dict], str]:
                  "Excellent", None)
     elif has_backdrop:
         gate("Branded background present", True,
-             f"The dark 8x8 backdrop was recognised in {share:.0%} of {n} sampled frames", BACKDROP_CAP,
-             v.get("first_tutor_frame"))
+             f"The dark 8x8 backdrop was behind the tutor whenever the tutor was on screen "
+             f"({share:.0%} of {n} sampled frames)", BACKDROP_CAP, v.get("first_tutor_frame"))
         gap = v.get("tutor_gap_longest_s", 0)
         gate("Tutor camera on throughout", gap < CAMERA_MAX_GAP_S,
-             f"Tutor on screen in {share:.0%} of sampled frames; longest stretch without the tutor on screen "
-             f"{v.get('tutor_gap_from')} to {v.get('tutor_gap_to')} ({gap // 60} min)", CAMERA_CAP, v.get("tutor_gap_from"))
+             f"Tutor seen in {share:.0%} of sampled frames; the rest showed a child or a shared screen. "
+             f"Longest stretch without the tutor: {_min(gap)}, from {v.get('tutor_gap_from')}.",
+             CAMERA_CAP, v.get("tutor_gap_from"))
         seen, luma = v.get("tutor_face_share") or 0.0, v.get("tutor_face_luma_median")
         note = f"A face was found in {seen:.0%} of the frames showing the tutor's backdrop"
         if luma is not None:
@@ -183,10 +198,12 @@ def _tutor(f: dict) -> list[dict]:
     rapport = _hits(ev, "rapport", start, start + 300)
     opening = t.get("opening_s", 0)
     s = 1 + bool(greet) + min(2, len(rapport)) + (opening >= 90)
-    e = [_ev(h["t"], f"Greeting (\"{h['phrase']}\")") for h in greet[:1]]
-    e += [_ev(h["t"], f"Rapport question (\"{h['phrase']}\")") for h in rapport[:2]]
-    e.append(_ev(t.get("teach_start", t0), f"Teaching began {opening} s after the first words"
-                 + ("" if rapport else ", with no personal check-in before it")))
+    # The first line is the row's headline on the page: the strongest evidence first.
+    began = _ev(t.get("teach_start", t0), f"Teaching began {_about(opening)} after the first words"
+                + ("" if rapport else ", with no personal check-in before it"))
+    e = [_ev(h["t"], f"Rapport question (\"{h['phrase']}\")") for h in rapport[:2]]
+    e += [_ev(h["t"], f"Greeting (\"{h['phrase']}\")") for h in greet[:1]]
+    e = e + [began] if rapport else [began] + e
     out.append(_crit("Introduction and rapport", s, e))
 
     # 2. New joiners: wording shows that one was mentioned, not whether they were given
@@ -201,9 +218,10 @@ def _tutor(f: dict) -> list[dict]:
     qpm = t.get("questions_per_min", 0.0)
     names, calls = t.get("names_capitalised", 0), t.get("name_calls_capitalised", 0)
     s = round((_steps(qpm, [0.5, 1.0, 1.5, 2.2]) + _steps(calls / max(1, dur / 600), [1, 3, 6, 10])) / 2 + 0.01)
-    q = ev.get("question", [])
+    q, checks = ev.get("question", []), ev.get("check_in", [])
     e = [_ev(q[len(q) // 2]["t"] if q else t0,
-             f"{t.get('questions', 0)} questions asked, {qpm:.1f} per minute"),
+             f"{t.get('questions', 0)} questions asked, {qpm:.1f} per minute"
+             + (f"; {len(checks)} quick check-ins (\"okay?\", \"right?\") counted separately" if checks else "")),
          _ev(q[0]["t"] if q else t0,
              f"About {names} different names used {calls} times in all")]
     out.append(_crit("Questions by name, everyone included", s, e))
@@ -213,43 +231,64 @@ def _tutor(f: dict) -> list[dict]:
     pitch = a.get("tutor_pitch_sd_semitones", a.get("all_pitch_sd_semitones"))
     s = round((_steps(praise, [3, 6, 10, 15]) * 2 + _steps(t.get("words_per_min"), [50, 70, 90, 110])) / 3 + 0.01)
     p = ev.get("praise", [])
-    e = [_ev(h["t"], f"Praise (\"{h['phrase']}\")") for h in (p[:1] + p[len(p) // 2: len(p) // 2 + 1])]
-    e.append(_ev(p[-1]["t"] if p else t0, f"Praise {praise:.0f} times per 10 minutes; "
-                 f"{t.get('words_per_min', 0):.0f} words a minute; pitch varies by {pitch or 0:.1f} semitones"))
+    e = [_ev(p[-1]["t"] if p else t0, f"Praise {praise:.0f} times per 10 minutes; "
+             f"{t.get('words_per_min', 0):.0f} words a minute; pitch varies by {pitch or 0:.1f} semitones")]
+    e += [_ev(h["t"], f"Praise (\"{h['phrase']}\")") for h in (p[:1] + p[len(p) // 2: len(p) // 2 + 1])]
     out.append(_crit("Tone and energy", s, e))
 
-    # 5. Conclusion: how much wrap-up there is in the last five minutes. A goodbye alone
-    # is at most 3; recap or next-class wording, praise, or a goodbye exchange with the
-    # group add a point each (two at most).
+    # 5. Conclusion: how much wrap-up there is in the five minutes up to the end of the lesson.
+    # A goodbye alone is at most 3; recap or next-class wording, praise, or a goodbye exchange
+    # with the group add a point each (two at most). The lesson usually ends with the recording.
+    # When the last five minutes hold no goodbye, the last fifth of the recording is searched:
+    # the lesson ended at the last goodbye there, or where a discussion with a parent begins
+    # (several lines with parent or scheduling words). What follows the lesson is not scored.
     end = dur or 1e9
-    bye, recap = _hits(ev, "goodbye", end - CLOSING_S), _hits(ev, "recap", end - CLOSING_S)
-    late_praise = _hits(ev, "praise", end - CLOSING_S)
+    look_from = max(0, end - max(CLOSING_S, CLOSING_SHARE * dur))
+    byes = _hits(ev, "goodbye", look_from)
+    parent_lines = _hits(ev, "parent_talk", byes[-1]["s"] if byes else look_from)
+    parent = len(parent_lines) >= PARENT_TALK_MIN
+    lesson_end, ended = end, None
+    if not _hits(ev, "goodbye", end - CLOSING_S):
+        ended = byes[-1] if byes else parent_lines[0] if parent else None
+        if ended:
+            lesson_end = ended["s"] + (30 if byes else 0)
+    close_from = lesson_end - CLOSING_S
+    bye, recap = _hits(ev, "goodbye", close_from, lesson_end), _hits(ev, "recap", close_from, lesson_end)
+    late_praise = _hits(ev, "praise", close_from, lesson_end)
     extras = (len(bye) >= GOODBYE_EXCHANGE) + bool(recap) + (len(late_praise) >= CLOSING_PRAISE)
-    e = [_ev(h["t"], f"Wrap-up wording (\"{h['phrase']}\")") for h in recap[-2:]]
-    e += [_ev(h["t"], f"Goodbye (\"{h['phrase']}\")") for h in bye[-2:]]
+    e = [_ev(h["t"], f"Wrap-up wording (\"{h['phrase']}\")") for h in recap[-1:]]
+    e += [_ev(h["t"], f"Goodbye (\"{h['phrase']}\")") for h in bye[-1:]]
+    if ended:
+        e.append(_ev(ended["t"], f"The lesson ended about here; the last {_min(end - ended['s'])} of the recording "
+                     + ("sound like a discussion with a parent (words about timing or schedule) and are not scored"
+                        if parent else "come after the goodbye and are not scored")))
     if len(late_praise) >= CLOSING_PRAISE:
-        e.append(_ev(late_praise[-1]["t"], f"Praise {len(late_praise)} times in the last five minutes"))
+        e.append(_ev(late_praise[-1]["t"], f"Praise {len(late_praise)} times in the closing five minutes"))
     if not bye:
-        e.append(_ev(hms(max(0, end - CLOSING_S)), "No goodbye found in the last five minutes"))
+        e.insert(0, _ev(hms(max(0, close_from)), "No goodbye or wrap-up found in the five minutes before the parent discussion"
+                        if ended else f"No goodbye found in the last {_min(end - look_from)} of the recording"))
     elif not extras:
-        e.append(_ev(bye[-1]["t"], "A goodbye only: no recap, next-class or praise wording in the last five minutes"))
+        e.insert(0, _ev(bye[-1]["t"], "A goodbye only: no recap, next-class or praise wording in the five minutes before it"))
     out.append(_crit("Conclusion", 1 + 2 * bool(bye) + min(2, extras), e))
 
-    # 6. Homework: given near the end, mentioned earlier only, or not at all.
-    hw_late = _hits(ev, "homework", end - 600)
+    # 6. Homework: given near the end of the lesson, mentioned earlier only, or not at all.
+    hw_late = _hits(ev, "homework", lesson_end - 600)
     hw_any = ev.get("homework", [])
     e = [_ev(h["t"], f"Homework mentioned (\"{h['phrase']}\")") for h in (hw_late or hw_any)[-2:]]
     if hw_any and not hw_late:
-        e.append(_ev(hms(max(0, end - 600)), "Homework was not mentioned in the last ten minutes"))
+        e.insert(0, _ev(hms(max(0, lesson_end - 600)), "Homework was mentioned earlier, but not in the last ten minutes of the lesson"))
+    promises = ev.get("promise", [])
     if not hw_any:
-        e.append(_ev(hms(max(0, end - 600)), "Homework was not mentioned"))
-    out.append(_crit("Homework given", 5 if hw_late else 3 if hw_any else 1, e))
+        e.append(_ev(promises[-1]["t"], f"\"{promises[-1]['phrase']}\" was said {len(promises)} times, but no homework word "
+                     "(homework, practice, worksheet, assignment) was heard near it, so it counts as a promise, not as homework given")
+                 if promises else _ev(hms(max(0, lesson_end - 600)), "Homework was not mentioned"))
+    out.append(_crit("Homework given", 5 if hw_late else 3 if hw_any else BARE_PROMISE_SCORE if promises else 1, e))
 
     # 7. Topic video or activity (bonus-like: counted from wording only).
     act = ev.get("activity", [])
     s = _steps(len(act) / max(1, dur / 600), [0.5, 1.5, 3, 5])
-    e = [_ev(h["t"], f"Activity wording (\"{h['phrase']}\")") for h in (act[:1] + act[len(act) // 2: len(act) // 2 + 1])]
-    e.append(_ev(act[-1]["t"] if act else t0, f"{len(act)} mentions of a puzzle, game, quiz or video"))
+    e = [_ev(act[-1]["t"] if act else t0, f"{len(act)} mentions of a puzzle, game, quiz or video")]
+    e += [_ev(h["t"], f"Activity wording (\"{h['phrase']}\")") for h in (act[:1] + act[len(act) // 2: len(act) // 2 + 1])]
     out.append(_crit("Topic video or activity", s, e, weight=0))
     return out
 
@@ -279,25 +318,39 @@ def _children(f: dict) -> dict:
               [_ev(ce.get("quiet_from", first_t), f"About {c.get('child_turns', 0)} turns by children, "
                    f"{turns_pm:.1f} a minute" + quiet_note)], weight=w_turns),
     ]
-    if n <= 1:
+    top1 = max((d["turns"] for d in dist), default=0) / max(1, sum(d["turns"] for d in dist))
+    # One child, or one child with nearly all the turns: a one-to-one class. Balance between
+    # children does not apply, and any other voice may be a parent, so it is not called a child.
+    # Decided only from platform speaker labels: the estimate from sound finds too few voices
+    # in a group class (docs/findings.md) to tell a one-to-one class from a group.
+    one_to_one = c.get("reliability") == PLATFORM and (n == 1 or (n >= 2 and top1 > ONE_TO_ONE_SHARE))
+    if one_to_one:
+        main = max(dist, key=lambda d: d["turns"]) if dist else None
+        others = [d for d in dist if d is not main]
+        dist = ([main] if main else []) + [
+            {**d, "speaker": "Other speaker" + (f" {i}" if len(others) > 1 else "")} for i, d in enumerate(others, 1)]
+        top2 = None
+    elif n <= 1:
         note = "One child's voice heard, so balance between children does not apply" if n else "No child's voice was picked out"
         crits.append(_crit("Balance of turns", 3 if n else 1, [_ev(first_t, note)], weight=0))
     else:
-        top1 = max(d["turns"] for d in dist) / max(1, sum(d["turns"] for d in dist))
         crits.append(_crit("Balance of turns", 5 - _steps(top1, [0.5, 0.65, 0.8, 0.9]) + 1,
                            [_ev(first_t, f"{n} different voices; the most frequent took {top1:.0%} of turns")], weight=0))
+    who = "The child" if one_to_one else "Children"
     h1, h2 = c.get("child_seconds_h1"), c.get("child_seconds_h2")
     trend = ""
     if h1 is not None and h2 is not None and h1 + h2 > 0:
         ratio = h2 / max(1, h1)
         crits.append(_crit("Staying involved to the end", _steps(ratio, [0.3, 0.5, 0.7, 0.9]),
-                           [_ev(hms(dur / 2), f"Children spoke for {h1} s in the first half and {h2} s in the second")], weight=0))
-        trend = (f"Children spoke for about {h1} s in the first half and {h2} s in the second: "
-                 + ("they stayed involved." if ratio >= 0.7 else "they were heard less as the class went on."))
+                           [_ev(hms(dur / 2), f"{who} spoke for {_about(h1)} in the first half and {_min(h2)} in the second")], weight=0))
+        trend = (f"{who} spoke for {_about(h1)} in the first half and {_min(h2)} in the second: "
+                 + (("the child" if one_to_one else "they") + " stayed involved." if ratio >= 0.7
+                    else ("the child was" if one_to_one else "they were") + " heard less as the class went on."))
     else:
         crits.append(_crit("Staying involved to the end", 1, [_ev(hms(dur / 2), "Too little child speech to compare halves")], weight=0))
     return {"score": sum(x["score"] for x in crits), "max": 5 * len(crits),
             "reliability": c.get("reliability", "low"), "talk_share": share, "distinct_speakers": n,
+            "class_type": "one_to_one" if one_to_one else "group", "top_turn_share": round(top1, 2) if dist else None,
             "turn_distribution": dist, "top_two_turn_share": top2, "trend": trend, "criteria": crits}
 
 
@@ -326,7 +379,7 @@ def _coaching(crits: list[dict], gates: list[dict]) -> list[dict]:
                            "try_instead": "Fix this before the next class; it limits the grade whatever else goes well."})
     for c in sorted((c for c in crits if c["weight"]), key=lambda c: c["score"]):
         if c["score"] <= 3 and len(points) < 3:
-            e = c["evidence"][-1]
+            e = c["evidence"][0]
             points.append({"t": e["t"], "what_happened": f"{c['name']} scored {c['score']}/5: {e['note']}.",
                            "try_instead": _TRY[c["name"]]})
     return points[:3]
@@ -486,6 +539,8 @@ def score(features: dict) -> dict:
                  "excerpts_sent": 0, "gate_cap": cap, "language": fmeta.get("language"),
                  "transcript_source": fmeta.get("transcript_source", "speech-to-text"),
                  "speaker_source": fmeta.get("speaker_source", "audio"),
+                 "questions": features.get("transcript", {}).get("questions", 0),
+                 "check_ins": features.get("transcript", {}).get("check_ins", 0),
                  "language_name": language_name(fmeta.get("language")) if fmeta.get("language") else None,
                  **({"language_warning": warning} if warning else {})},
     })

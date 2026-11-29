@@ -208,14 +208,20 @@ def start_run() -> None:
     st.session_state["link"] = ""
 
 
-def try_again() -> None:
+def assess_another() -> None:
+    """Back to an empty input card. The files of the last run are already deleted."""
     for k in ("result", "job"):
         st.session_state.pop(k, None)
+    st.session_state["uploader_n"] = st.session_state.get("uploader_n", 0) + 1
+    st.session_state["link"] = ""
     st.query_params.clear()
 
 
 job = current_job()
 running = job is not None and not job.finished
+_last = st.session_state.get("result")
+# A report on the page, or a run that failed: the input card gives way to one button.
+finished_run = (job is not None and job.finished) or bool(_last and "error" not in _last)
 
 
 # ---------------------------------------------------------------- header
@@ -244,43 +250,46 @@ setInterval(function(){
   document.body.classList.toggle('cqa-uploading', busy);
 }, 250);})();</script>"""
 
-with st.container(border=True, key="card_input"):
-    if running:
-        run_l, run_r = st.columns([3, 1], vertical_alignment="center")
-        with run_l:
-            html(f"<div class='okline'>✓ {escape(job.source)}</div>"
-                 f"<div class='small' style='margin-top:8px'>{escape(PRIVACY_LINE)}</div>")
-        run_r.button("Assessing...", type="primary", width="stretch", disabled=True, key="assess_busy")
-    else:
-        n = st.session_state.setdefault("uploader_n", 0)
-        in_l, in_r = st.columns(2, gap="medium")
-        with in_l:
-            upload = st.file_uploader("Class recording", type=[e.lstrip(".") for e in sorted(VIDEO_EXTS)],
-                                      key=f"upload_{n}", max_upload_size=ingest.MAX_UPLOAD_MB,
-                                      help=f"Up to {ingest.MAX_UPLOAD_MB} MB. For a larger file, paste a link instead.")
-            if upload is not None:
-                html(f"<div class='okline'>✓ Uploaded: {escape(upload.name)}, {size_text(upload.size)}</div>")
-            else:
-                html(f"<div class='small' style='margin-bottom:12px'>Uploads can be up to {ingest.MAX_UPLOAD_MB} MB.</div>")
-        with in_r:
-            st.text_input("or paste a link", placeholder="https://drive.google.com/file/d/...", key="link",
-                          help="A Google Drive share link or a direct link to a video file.")
-            html("<div class='small'>Drive files must be shared as \"Anyone with the link\".</div>")
-        vtt_file = st.file_uploader("Platform transcript (.vtt), optional", type=["vtt"], help=VTT_HELP,
-                                    key=f"vtt_{n}", max_upload_size=ingest.MAX_VTT_MB)
-        if vtt_file is not None:
-            html(f"<div class='okline'>✓ Uploaded: {escape(vtt_file.name)}, {size_text(vtt_file.size)}</div>")
+if finished_run:
+    st.button("Assess another recording", type="primary", on_click=assess_another, key="assess_another")
+else:
+    with st.container(border=True, key="card_input"):
+        if running:
+            run_l, run_r = st.columns([3, 1], vertical_alignment="center")
+            with run_l:
+                html(f"<div class='okline'>✓ {escape(job.source)}</div>"
+                     f"<div class='small' style='margin-top:8px'>{escape(PRIVACY_LINE)}</div>")
+            run_r.button("Assessing...", type="primary", width="stretch", disabled=True, key="assess_busy")
         else:
-            html(f"<div class='small'>Transcript files can be up to {ingest.MAX_VTT_MB} MB.</div>")
-        run_l, run_r = st.columns([3, 1], vertical_alignment="center")
-        run_l.toggle("AI review (second opinion and coaching, from short name-redacted excerpts)", value=True,
-                     key="use_llm", help="Only a few short transcript excerpts with names replaced are sent. "
-                                         "No audio, video or images ever leave this server.")
-        run_r.button("Assess class", type="primary", width="stretch", key="assess", on_click=start_run)
-        html("<div class='uphint'>Still uploading. \"Assess class\" unlocks as soon as the upload has finished.</div>"
-             f"<div class='small' style='margin-top:8px'>{escape(PRIVACY_LINE)} "
-             f"{escape(ingest.estimate_message(None))}</div>")
-        st.html(UPLOAD_WATCH, unsafe_allow_javascript=True)
+            n = st.session_state.setdefault("uploader_n", 0)
+            in_l, in_r = st.columns(2, gap="medium")
+            with in_l:
+                upload = st.file_uploader("Class recording", type=[e.lstrip(".") for e in sorted(VIDEO_EXTS)],
+                                          key=f"upload_{n}", max_upload_size=ingest.MAX_UPLOAD_MB,
+                                          help=f"Up to {ingest.MAX_UPLOAD_MB} MB. For a larger file, paste a link instead.")
+                if upload is not None:
+                    html(f"<div class='okline'>✓ Uploaded: {escape(upload.name)}, {size_text(upload.size)}</div>")
+                else:
+                    html(f"<div class='small' style='margin-bottom:12px'>Uploads can be up to {ingest.MAX_UPLOAD_MB} MB.</div>")
+            with in_r:
+                st.text_input("or paste a link", placeholder="https://drive.google.com/file/d/...", key="link",
+                              help="A Google Drive share link or a direct link to a video file.")
+                html("<div class='small'>Drive files must be shared as \"Anyone with the link\".</div>")
+            vtt_file = st.file_uploader("Platform transcript (.vtt), optional", type=["vtt"], help=VTT_HELP,
+                                        key=f"vtt_{n}", max_upload_size=ingest.MAX_VTT_MB)
+            if vtt_file is not None:
+                html(f"<div class='okline'>✓ Uploaded: {escape(vtt_file.name)}, {size_text(vtt_file.size)}</div>")
+            else:
+                html(f"<div class='small'>Transcript files can be up to {ingest.MAX_VTT_MB} MB.</div>")
+            run_l, run_r = st.columns([3, 1], vertical_alignment="center")
+            run_l.toggle("AI review (second opinion and coaching, from short name-redacted excerpts)", value=True,
+                         key="use_llm", help="Only a few short transcript excerpts with names replaced are sent. "
+                                             "No audio, video or images ever leave this server.")
+            run_r.button("Assess class", type="primary", width="stretch", key="assess", on_click=start_run)
+            html("<div class='uphint'>Still uploading. \"Assess class\" unlocks as soon as the upload has finished.</div>"
+                 f"<div class='small' style='margin-top:8px'>{escape(PRIVACY_LINE)} "
+                 f"{escape(ingest.estimate_message(None))}</div>")
+            st.html(UPLOAD_WATCH, unsafe_allow_javascript=True)
 
 
 # ---------------------------------------------------------------- progress card
@@ -321,8 +330,8 @@ def progress_card(snap: dict) -> None:
         if failed:
             notice(snap["error"], "err")
             html(f"<div class='small' style='margin:8px 0'>Stopped after {took_text(snap['elapsed'])}. "
-                 "The recording has been deleted from this server; to try again, add it again.</div>")
-            st.button("Try again", type="primary", on_click=try_again, key="try_again")
+                 "The recording has been deleted from this server; to try again, choose "
+                 "\"Assess another recording\" and add it again.</div>")
             return
         st.progress(snap["overall"])
         length = f" · {ingest.estimate_message(snap['duration_s'])}" if snap["duration_s"] else ""
@@ -356,7 +365,8 @@ def header_card(result: dict) -> None:
     bits = [report.duration_text(meta["duration_s"])]
     if meta.get("language_name"):
         bits.append(meta["language_name"])
-    bits += [f"confidence {result['confidence']}", f"grade basis: {meta.get('grade_basis', 'rules only')}"]
+    bits += [f"confidence {result['confidence']}", f"grade basis: {meta.get('grade_basis', 'rules only')}",
+             report.sources_text(meta)]
     view = (meta.get("ai_view") or {}).get("grade")
     extra = ""
     if meta.get("language_warning"):
@@ -413,7 +423,7 @@ def criterion_row(c: dict, meta: dict, first: bool = False, full: bool = False) 
     if full:
         html(f"<div style='padding-left:56px'>{more}</div>")
     else:
-        with st.expander("Details"):
+        with st.expander("Details", expanded=False):
             html(more)
 
 
@@ -424,7 +434,7 @@ def criteria_block(criteria: list[dict], meta: dict, key: str) -> None:
         criterion_row(c, meta, first=i == 0)
     if other:
         with st.container(key=key):
-            with st.expander("Other observations (not graded)"):
+            with st.expander("Other observations (not graded)", expanded=False):
                 html("<div class='small'>Shown for information. These do not count towards the grade.</div>")
                 for i, c in enumerate(other):
                     criterion_row(c, meta, first=i == 0, full=True)
@@ -442,19 +452,28 @@ def children_panel(result: dict) -> None:
     platform = kids.get("reliability") == report.PLATFORM
     low = kids.get("reliability") == "low"
     n, top2 = kids["distinct_speakers"], kids.get("top_two_turn_share")
-    label = "From platform transcript" if platform else "Estimate"
+    one = report.one_to_one(kids)
+    dist = kids.get("turn_distribution") or []
     with st.container(border=True, key="card_kids", height="stretch"):
         html(f"<h3>Children's experience <span class='small'>{kids['score']}/{kids['max']}</span></h3>")
         html("<div class='small'>" + (escape(report.DEVICE_NOTE) if platform else
              "Estimate: tutor and child voices are told apart from the sound alone"
              + (", and on this recording they were hard to separate." if low else ".")) + "</div>")
-        stats = [(f"{kids['talk_share']:.0%}", "talk share"),
-                 (str(n), "child who spoke" if n == 1 else "children who spoke"),
-                 (f"{top2:.0%}" if top2 is not None and n >= 2 else "–", "of turns to the top two")]
+        stats = [(f"{kids['talk_share']:.0%}", "talk share")]
+        if one:
+            stats.append(("1", "child who spoke"))
+        else:
+            stats += [(str(n), "child who spoke" if n == 1 else "children who spoke"),
+                      (f"{top2:.0%}" if top2 is not None and n >= 2 else "–", "of turns to the top two")]
         html("<div class='grid g3 keep' style='margin:8px 0'>" + "".join(
-            f"<div class='stat'><b>{escape(v)}</b><span>{escape(t)}<br>{label}</span></div>" for v, t in stats) + "</div>")
-        dist = kids.get("turn_distribution") or []
-        if n >= 2 and not low and len(dist) >= 2:
+            f"<div class='stat'><b>{escape(v)}</b><span>{escape(t)}</span></div>" for v, t in stats) + "</div>")
+        if one:
+            others = sum(d["turns"] for d in dist[1:])
+            html("<div class='cname' style='margin-top:8px'>One-to-one class</div><p class='cline'>One child did the "
+                 "talking, so there is no comparison between children."
+                 + (f" Another voice spoke {others} time{'s' if others != 1 else ''}; it may be a parent, so it is "
+                    "listed as Other speaker, not as a child." if others else "") + "</p>")
+        elif n >= 2 and not low and len(dist) >= 2:
             html("<div class='cname' style='margin-top:8px'>Who got to talk</div>")
             df = pd.DataFrame({"Child": [report.speaker_name(d["speaker"]) for d in dist],
                                "Turns": [d["turns"] for d in dist]})

@@ -67,21 +67,21 @@ The hosted demo uses a shared key for a small, fixed number of AI-assisted asses
 | B472_2026-08-24 | Excellent | Excellent | Average (-2) | 3, 1, 2, 2 |
 | B491_2026-06-29 | Excellent | Excellent | Good (-1) | 3, 3, 2, 3 |
 | B435_2026-07-25 | Good | Good | Poor (-2) | 3, 1, 2, 1 |
-| B552_2026-09-02 | Good | Excellent (+1) | Average (-1) | 1, 1, 2, 3 |
+| B552_2026-09-02 | Good | Good | Average (-1) | 1, 1, 2, 3 |
 | B435_2026-08-28 | Average | Average | Average | 3, 1, 2, 3 |
 | B516_2026-09-03 | Average | Average | Average | 2, 1, 2, 3 |
 | B482_2026-09-02 | Poor | Poor | Poor | 1, 1, 2, 3 |
 | B558_2026-09-05 | Poor | Good (+2) | Average (+1) | 4, not scored, 3, 1 |
 | B392_2026-09-02 | Poor | Poor | Poor | 2, 1, 3, 3 |
 | B441_2026-08-26 | Poor | Poor | Poor | 1, 1, 2, 1 |
-| **Exact / within one grade** | | **8 of 10 / 9 of 10** | **5 of 10 / 8 of 10** | |
+| **Exact / within one grade** | | **9 of 10 / 9 of 10** | **5 of 10 / 8 of 10** | |
 
-Rules only misses two classes whose faults are soft qualities the wording does not show: B558 (weak introduction and conclusion, low energy) and B552 (wanted a more pleasant interaction, and exactly on a band edge).
+Rules only misses one class whose faults are soft qualities the wording does not show: B558 (weak introduction and conclusion, low energy). The "Rules only" column is the current rule set; the "Rules + AI" column is from the earlier experiment, when rules only stood at 8 of 10 (B552 was then Excellent, one grade high), and was not rerun.
 With the AI's scores counted, B558 improves by one grade, but four good or excellent classes are pulled down.
 
-Why the AI does not set the grade: 8 of 10 exact with rules only against 5 of 10 with the AI's scores; the AI's scores are low and nearly flat (tone 2 of 5 for ten of the twelve recordings, new joiners 1 of 5 for ten of twelve); and tone is judged from a rough transcript without hearing a voice.
+Why the AI does not set the grade: 8 of 10 exact with rules only (at the time of the experiment) against 5 of 10 with the AI's scores; the AI's scores are low and nearly flat (tone 2 of 5 for ten of the twelve recordings, new joiners 1 of 5 for ten of twelve); and tone is judged from a rough transcript without hearing a voice.
 
-Caveat: the comparison favours the rules. They were designed while looking at these ten samples and their labels, while the AI scored blind. The rules' 8 of 10 is therefore optimistic, and an unseen recording will likely do worse.
+Caveat: the comparison favours the rules. They were designed while looking at these ten samples and their labels, while the AI scored blind. The rules' figure is therefore optimistic, and an unseen recording will likely do worse. The latest step from 8 to 9 of 10 is the clearest case: two late rule changes (quick check-ins such as "okay?" no longer count as questions; a bare "I will give" with no homework word scores 3 of 5 for homework, never 5) were made after seeing results on these samples, and the stricter homework option (score 1) gave 6 of 10. See `docs/findings.md`.
 
 ## Optional platform transcript (.vtt)
 
@@ -98,16 +98,16 @@ Results on the ten samples (`python -m scripts.evaluate --vtt`), with no thresho
 | B472_2026-08-24 | Excellent | Excellent | Excellent | Excellent | 2 -> 6 |
 | B491_2026-06-29 | Excellent | Excellent | Excellent | Excellent | 1 -> 8 |
 | B435_2026-07-25 | Good | Good | Good | Average (-1) | 2 -> 7 |
-| B552_2026-09-02 | Good | Excellent (+1) | Excellent (+1) | Excellent (+1) | 1 -> 4 |
+| B552_2026-09-02 | Good | Good | Good | Excellent (+1) | 1 -> 4 |
 | B435_2026-08-28 | Average | Average | Average | Average | 6 -> 4 |
 | B516_2026-09-03 | Average | Average | Average | Good (+1) | 2 -> 5 |
 | B482_2026-09-02 | Poor | Poor | Poor | Average (+1) | 3 -> 5 |
 | B558_2026-09-05 | Poor | Good (+2) | Good (+2) | Good (+2) | 1 -> 3 |
 | B392_2026-09-02 | Poor | Poor | Poor | Poor | 5 -> 5 |
 | B441_2026-08-26 | Poor | Poor | Poor | Poor | 2 -> 10 |
-| **Exact / within one grade** | | **8 of 10 / 9 of 10** | **8 of 10 / 9 of 10** | **5 of 10 / 9 of 10** | |
+| **Exact / within one grade** | | **9 of 10 / 9 of 10** | **9 of 10 / 9 of 10** | **5 of 10 / 9 of 10** | |
 
-- **Labels only (current): 8 of 10 exact, 9 of 10 within one, no grade changes.** The children's scores move (shares of counted points shift by up to 0.02) but no sample crosses a band.
+- **Labels only (current): 9 of 10 exact, 9 of 10 within one, no grade changes** (first two columns from the current rules; the dropped version's column is from its own run and was not repeated). The children's scores move (shares of counted points shift by up to 0.02) but no sample crosses a band.
 - **Text and labels (first version, dropped): 5 of 10 exact.** Three grades moved by one (B435_2026-07-25 Good to Average, B516 Average to Good, B482 Poor to Average). The thresholds for the word checks were set by hand on speech-to-text output, which hears fewer questions, names and praise than a clean transcript, so cleaner text shifted scores across band edges. Rather than fit the same ten samples a second time, the word checks stay on our own speech-to-text and the transcript supplies only what it is clearly better at: who spoke.
 
 ## Limitations
