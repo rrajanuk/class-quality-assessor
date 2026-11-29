@@ -76,6 +76,9 @@ Each score needs one to three evidence items, each with a timestamp that appears
 excerpts and a note saying what happened and why it counts.
 Rules: cite only timestamps that appear in the excerpts; never invent facts, names or
 numbers; no generic praise or criticism. Transcripts may be imperfect.
+The class may be in English, Malayalam, Hindi or a mix. Judge it in whatever language is
+used, and treat a greeting, question, praise or goodbye the same in any of them. Always
+write your whole review in English.
 Give two or three coaching points, a one-sentence summary and a 2-3 sentence reviewer note
 in a reviewer's plain voice."""
 

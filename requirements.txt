@@ -1,5 +1,5 @@
 # App (session B)
-streamlit>=1.40
+streamlit>=1.52
 requests
 fpdf2
 anthropic

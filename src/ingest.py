@@ -39,6 +39,9 @@ MSG_UNSHARED = ("This Google Drive file is not shared publicly. In Drive, open S
 MSG_BAD_LINK = "That link did not give us a video file. Paste a Google Drive share link or a direct link to a video."
 MSG_TOO_BIG = f"That file is larger than the {MAX_UPLOAD_MB} MB upload limit. Put it on Google Drive and paste the link instead."
 MSG_LINK_TOO_BIG = f"That file is larger than the {MAX_LINK_MB} MB limit."
+MSG_NOT_VTT = ("That transcript file does not look like a .vtt transcript. Remove it, or add the .vtt file "
+               "that came with the recording.")
+MAX_VTT_BYTES = 5 * 1024 * 1024
 MSG_NOT_VIDEO = "That file does not look like a video. Supported formats: " + ", ".join(sorted(e.lstrip(".") for e in VIDEO_EXTS)) + "."
 
 
@@ -51,6 +54,7 @@ class Ingested:
     path: Path
     folder: Path
     cache_key: str = field(default="")
+    transcript: Path | None = None  # optional platform transcript, deleted with the recording
 
     def cleanup(self) -> None:
         """Delete the recording and everything derived from it."""
@@ -111,6 +115,18 @@ def from_upload(name: str, data: BinaryIO) -> Ingested:
         shutil.rmtree(folder, ignore_errors=True)
         raise
     return _finish(folder, dest)
+
+
+def attach_transcript(ing: Ingested, data: BinaryIO) -> Ingested:
+    """Save an optional platform transcript next to the recording, so cleanup deletes both."""
+    from src.vtt import looks_like_vtt
+    raw = data.read(MAX_VTT_BYTES + 1)
+    if len(raw) > MAX_VTT_BYTES or not looks_like_vtt(raw.decode("utf-8", errors="replace")):
+        ing.cleanup()
+        raise IngestError(MSG_NOT_VTT)
+    ing.transcript = ing.folder / "transcript.vtt"
+    ing.transcript.write_bytes(raw)
+    return ing
 
 
 # ---------------------------------------------------------------- links

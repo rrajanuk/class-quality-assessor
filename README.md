@@ -82,13 +82,42 @@ Why the AI does not set the grade: 8 of 10 exact with rules only against 5 of 10
 
 Caveat: the comparison favours the rules. They were designed while looking at these ten samples and their labels, while the AI scored blind. The rules' 8 of 10 is therefore optimistic, and an unseen recording will likely do worse.
 
+## Optional platform transcript (.vtt)
+
+If the recording came with a transcript file, it can be added under the video. The app works fully without one.
+
+- Speech-to-text is skipped (faster), and the word checks use the transcript's text and timestamps. Audio and video measurements are unchanged.
+- The children's panel uses the transcript's speaker labels instead of the audio estimate. The tutor is the label with the most talk time; every other label is a child. A label is a device or account, so children sharing a device count as one. `children.reliability` becomes "from platform transcript".
+- Speaker names are replaced by Tutor / Child 1, 2... before anything is shown, put in the result, written to the PDF or JSON, or sent to the AI; the usual name redaction then runs on the text. The file is deleted with the video.
+
+Results on the ten samples with their platform transcripts (`python -m scripts.evaluate --vtt`), with no threshold changed:
+
+| Sample | Label | Speech-to-text (default) | With platform transcript | Children who spoke (estimate -> labels) |
+|---|---|---|---|---|
+| B472_2026-08-24 | Excellent | Excellent | Excellent | 2 -> 6 |
+| B491_2026-06-29 | Excellent | Excellent | Excellent | 1 -> 8 |
+| B435_2026-07-25 | Good | Good | Average (-1) | 2 -> 7 |
+| B552_2026-09-02 | Good | Excellent (+1) | Excellent (+1) | 1 -> 4 |
+| B435_2026-08-28 | Average | Average | Average | 6 -> 4 |
+| B516_2026-09-03 | Average | Average | Good (+1) | 2 -> 5 |
+| B482_2026-09-02 | Poor | Poor | Average (+1) | 3 -> 5 |
+| B558_2026-09-05 | Poor | Good (+2) | Good (+2) | 1 -> 3 |
+| B392_2026-09-02 | Poor | Poor | Poor | 5 -> 5 |
+| B441_2026-08-26 | Poor | Poor | Poor | 2 -> 10 |
+| **Exact / within one grade** | | **8 of 10 / 9 of 10** | **5 of 10 / 9 of 10** | |
+
+Three grades change, each by one: B435_2026-07-25 Good to Average, B516 Average to Good, B482 Poor to Average. No grade moves by more than one and the worst miss is unchanged. The speaker counts are much closer to the truth (the audio estimate usually finds 1-3 children where 4-10 spoke), but exact matches drop from 8 to 5. The reason is that the rules' thresholds were set by hand on speech-to-text output, which hears fewer questions, names and child turns than a clean transcript; we did not retune them to this table, because that would be fitting ten samples twice. Treat a grade produced with a transcript as slightly generous near a band edge.
+
 ## Limitations
 
 - **Ten samples.** The rules, weights and grade bands were designed while looking at the ten samples and their labels, so 8 of 10 is optimistic. Thresholds are round numbers set by hand; three samples sit on or within 0.01 of a band edge.
 - **Soft qualities.** The two misses are classes whose faults (weak rapport, low energy) do not show in the wording. The AI reads only a rough transcript and cannot hear tone, so it does not fix this.
 - **The camera check cannot tell "camera off" from "a child is speaking".** The recording shows the active speaker, so a long stretch without the tutor may be a child holding the view. It is a warning with a timestamp, not a cap.
 - **Children's numbers are estimates.** Voices are separated from audio alone. The number of children who spoke is under-counted (usually 1-3 found where 4-10 spoke).
-- **Transcription is rough** (about 62-64% word agreement with the platform transcripts), so the rules count robust signals, not exact wording. Phrase lists are English; a class mostly in another language scores lower on wording.
+- **Transcription is rough** (about 62-64% word agreement with the platform transcripts), so the rules count robust signals, not exact wording.
+- **Languages.** Phrase lists cover English, Malayalam and Hindi (native script and common romanised spellings; the tables are in `src/features.py`). The AI is told to judge the class in whatever language is used and to write in English. In practice the local speech-to-text model (`base`) wrote no Malayalam script at all on the Malayalam demo, so the Malayalam table added no hits there (same counts before and after); the tables help when the text is written correctly, for example in a platform transcript. A class that is not mainly in English gets a notice at the top of the result and low confidence.
+- **Conclusion scoring.** The conclusion is scored on how much wrap-up there is in the last five minutes: a goodbye alone scores at most 3 of 5; recap or next-class wording, closing praise, or a goodbye exchange with the group raise it. It still cannot tell a warm ending from a rushed one.
+- **With a platform transcript** the rules run a little generous (see the table above); thresholds were not retuned.
 - **Backdrop rule.** Built from a description of one backdrop design; a redesign would need the rule updated.
 - **Sampling.** One frame every 20 seconds: shorter events are missed.
 - **Name redaction** is heuristic and over-redacts on purpose.

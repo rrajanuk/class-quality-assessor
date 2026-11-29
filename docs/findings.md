@@ -157,6 +157,53 @@ The bands were set for the rules' scores. They were deliberately not re-fitted t
 harsher scale, because ten samples cannot support that. The AI layer still writes the coaching
 points and the reviewer note, which this table does not measure.
 
+## Later changes (29 Nov): conclusion rule, languages, platform transcript
+
+**Conclusion rule.** Scored on the amount of wrap-up in the last five minutes, not on whether a
+goodbye exists. A lone goodbye is at most 3 of 5; recap or next-class wording, closing praise
+or a goodbye exchange (three or more goodbye lines) raise it. B558's conclusion falls from 5
+to 2, in line with its reviewer; B472 keeps 4 because its ending is a goodbye exchange.
+No grade changed: still exact 8 of 10, within one 9 of 10, worst miss +2 (B558, now at 0.62).
+Shares of counted points after the change: B472 0.81, B491 0.81, B435_07-25 0.60, B552 0.80,
+B435_08-28 0.57, B516 0.53, B482 0.40, B558 0.62, B392 0.62, B441 0.52; demo_english 0.66,
+demo_malayalam 0.54. The table above is from before this change.
+
+**Malayalam and Hindi.** Phrase tables (native script and romanised) and question words were
+added, and the AI prompt now covers English, Malayalam, Hindi or a mix. On the Malayalam demo
+the counts are the same before and after (greeting 16, rapport 0, lesson start 0, praise 16,
+homework 1, wrap-up 0, new joiner 0, encouragement 2, activity 0, questions 28), because the
+`base` speech-to-text model wrote no Malayalam script for that recording: there is nothing for
+the tables to match. Its grade stays Average; confidence drops from medium to low because a
+language notice is now attached. The tables are tested on correctly written phrases and take
+effect when the text is right, for example from a platform transcript.
+
+**Optional platform transcript (.vtt).** When one is supplied, speech-to-text is skipped, the
+word checks use its text, and the children's panel uses its speaker labels (tutor = most talk
+time; a label is a device or account). Names are replaced by Tutor / Child n before anything is
+stored, shown or sent. Result of `python -m scripts.evaluate --vtt`, thresholds untouched:
+
+| Sample | Label | Speech-to-text (default) | With platform transcript | Children who spoke (estimate -> labels) |
+|---|---|---|---|---|
+| B472_2026-08-24 | Excellent | Excellent | Excellent | 2 -> 6 |
+| B491_2026-06-29 | Excellent | Excellent | Excellent | 1 -> 8 |
+| B435_2026-07-25 | Good | Good | Average (-1) | 2 -> 7 |
+| B552_2026-09-02 | Good | Excellent (+1) | Excellent (+1) | 1 -> 4 |
+| B435_2026-08-28 | Average | Average | Average | 6 -> 4 |
+| B516_2026-09-03 | Average | Average | Good (+1) | 2 -> 5 |
+| B482_2026-09-02 | Poor | Poor | Average (+1) | 3 -> 5 |
+| B558_2026-09-05 | Poor | Good (+2) | Good (+2) | 1 -> 3 |
+| B392_2026-09-02 | Poor | Poor | Poor | 5 -> 5 |
+| B441_2026-08-26 | Poor | Poor | Poor | 2 -> 10 |
+| **Exact / within one grade** | | **8 of 10 / 9 of 10** | **5 of 10 / 9 of 10** | |
+
+Grades that change: B435_2026-07-25 Good -> Average, B516 Average -> Good, B482 Poor -> Average.
+Exact matches drop from 8 to 5; within one stays 9 of 10; worst miss stays +2. Demos: demo_english
+Good (0.78, children 4 -> 2), demo_malayalam Average (0.58, 1 -> 1). The thresholds were set on
+speech-to-text output, which under-hears questions, names and child turns; a clean transcript
+shifts those counts up, so scores near a band edge move. We did not retune: fitting the same
+ten samples a second time would only hide the problem. With more labelled classes, the
+transcript mode deserves its own thresholds.
+
 ## Limitations
 
 - **Ten samples, no fitting.** Thresholds are round numbers set by hand and kept coarse. Three

@@ -44,7 +44,21 @@ MIN_GATE_FRAMES = 12           # fewer frames than this after the first minute: 
 W_COUNTED = 1.0
 W_CHILD_TURNS = 0.5            # children's speech is an estimate, so it counts half...
 W_CHILD_TURNS_LOW = 0.25       # ...and a quarter when voices could not be told apart well
-NOT_COUNTED = "Shown for information; not counted towards the grade"
+PLATFORM = "from platform transcript"   # children.reliability when speaker labels came from a .vtt
+RELIABLE = ("estimate", PLATFORM)
+
+# Conclusion: the last few minutes are scored on how much wrap-up there is.
+CLOSING_S = 300                # how far back from the end to look
+GOODBYE_EXCHANGE = 3           # this many goodbye lines is an exchange with the group, not a lone "bye"
+CLOSING_PRAISE = 2             # praise phrases near the end that count as a warm close
+
+# Language: speech-to-text is tuned to English, so wording scores are flagged otherwise.
+ENGLISH_MIN_SHARE = 0.6        # below this share of the language vote, an "English" class is treated as mixed
+AUDIO_QUIET_SNR_DB = 60.0      # above this the background is digital silence and the number means nothing
+LANGUAGE_NAMES = {"en": "English", "ml": "Malayalam", "hi": "Hindi", "ta": "Tamil", "te": "Telugu", "kn": "Kannada",
+                  "mr": "Marathi", "bn": "Bengali", "gu": "Gujarati", "pa": "Punjabi", "ur": "Urdu", "ar": "Arabic"}
+LANGUAGE_WARNING = ("This class is mainly in {language}. Speech-to-text works best in English, so greeting, "
+                    "question, conclusion and homework scores are less reliable.")
 
 # The four soft criteria an AI review may re-judge: judgement key -> criterion name.
 RULES_ONLY_TAIL = "; introduction, tone and conclusion estimated by rules, with no AI review."
@@ -62,10 +76,14 @@ def _steps(value: float | None, cuts: list[float]) -> int:
 
 
 def _crit(name: str, score: int, evidence: list[dict], weight: float = W_COUNTED) -> dict:
-    if not weight:
-        evidence = evidence[:3] + [_ev(evidence[-1]["t"], NOT_COUNTED)]
-    return {"name": name, "score": int(max(0, min(5, score))), "max": 5, "weight": weight,
-            "source": "rules", "evidence": evidence[:4]}
+    """One criterion. `counted` is False when it is shown for information and does not move the grade."""
+    seen, unique = set(), []
+    for e in evidence:
+        if (e["t"], e["note"]) not in seen:
+            seen.add((e["t"], e["note"]))
+            unique.append(e)
+    return {"name": name, "score": int(max(0, min(5, score))), "max": 5, "weight": weight, "counted": bool(weight),
+            "source": "rules", "evidence": unique[:4]}
 
 
 def _ev(t: str, note: str) -> dict:
@@ -142,8 +160,9 @@ def _gates(f: dict) -> tuple[list[dict], str]:
              LIGHT_CAP, v.get("other_background_at"))
 
     snr, speech = a.get("snr_db", 0.0), a.get("speech_share", 0.0)
+    level = "Background very quiet" if snr > AUDIO_QUIET_SNR_DB else f"Speech {snr:.0f} dB above background"
     gate("Audio and video clear", snr >= AUDIO_MIN_SNR_DB and speech >= AUDIO_MIN_SPEECH_SHARE,
-         f"Speech {snr:.0f} dB above background; speech in {speech:.0%} of the recording; "
+         f"{level}; speech in {speech:.0%} of the recording; "
          f"{a.get('long_silences', 0)} silences over 10 s", AUDIO_CAP, a.get("longest_silence_from"))
     return gates, cap
 
@@ -199,13 +218,22 @@ def _tutor(f: dict) -> list[dict]:
                  f"{t.get('words_per_min', 0):.0f} words a minute; pitch varies by {pitch or 0:.1f} semitones"))
     out.append(_crit("Tone and energy", s, e))
 
-    # 5. Conclusion: closing words in the last five minutes.
+    # 5. Conclusion: how much wrap-up there is in the last five minutes. A goodbye alone
+    # is at most 3; recap or next-class wording, praise, or a goodbye exchange with the
+    # group add a point each (two at most).
     end = dur or 1e9
-    wrap = _hits(ev, "wrapup", end - 300)
-    e = [_ev(h["t"], f"Closing words (\"{h['phrase']}\")") for h in wrap[-3:]]
-    if not wrap:
-        e.append(_ev(hms(max(0, end - 300)), "No closing words found in the last five minutes"))
-    out.append(_crit("Conclusion", 1 + 2 * min(2, len(wrap)), e))
+    bye, recap = _hits(ev, "goodbye", end - CLOSING_S), _hits(ev, "recap", end - CLOSING_S)
+    late_praise = _hits(ev, "praise", end - CLOSING_S)
+    extras = (len(bye) >= GOODBYE_EXCHANGE) + bool(recap) + (len(late_praise) >= CLOSING_PRAISE)
+    e = [_ev(h["t"], f"Wrap-up wording (\"{h['phrase']}\")") for h in recap[-2:]]
+    e += [_ev(h["t"], f"Goodbye (\"{h['phrase']}\")") for h in bye[-2:]]
+    if len(late_praise) >= CLOSING_PRAISE:
+        e.append(_ev(late_praise[-1]["t"], f"Praise {len(late_praise)} times in the last five minutes"))
+    if not bye:
+        e.append(_ev(hms(max(0, end - CLOSING_S)), "No goodbye found in the last five minutes"))
+    elif not extras:
+        e.append(_ev(bye[-1]["t"], "A goodbye only: no recap, next-class or praise wording in the last five minutes"))
+    out.append(_crit("Conclusion", 1 + 2 * bool(bye) + min(2, extras), e))
 
     # 6. Homework: given near the end, mentioned earlier only, or not at all.
     hw_late = _hits(ev, "homework", end - 600)
@@ -235,7 +263,7 @@ def _children(f: dict) -> dict:
     dist = c.get("turn_distribution", [])
     top2 = c.get("top_two_turn_share")
     turns_pm = c.get("child_turns", 0) / (dur / 60)
-    w_turns = W_CHILD_TURNS if c.get("reliability") == "estimate" else W_CHILD_TURNS_LOW
+    w_turns = W_CHILD_TURNS if c.get("reliability") in RELIABLE else W_CHILD_TURNS_LOW
     # Moments to point at; with no child speech at all, the first words of the class.
     ce = c.get("evidence", {})
     t0 = _class_start(f)
@@ -304,8 +332,14 @@ def _coaching(crits: list[dict], gates: list[dict]) -> list[dict]:
     return points[:3]
 
 
+def _ai_disagrees(c: dict) -> bool:
+    """The AI second opinion is two or more points below the rules' score."""
+    return c.get("ai_score") is not None and c["ai_score"] <= c.get("rules_score", c["score"]) - 2
+
+
 def _strengths(crits: list[dict]) -> list[str]:
-    best = [c for c in sorted(crits, key=lambda c: -c["score"]) if c["score"] >= 4 and c["weight"]][:3]
+    best = [c for c in sorted(crits, key=lambda c: -c["score"])
+            if c["score"] >= 4 and c["weight"] and not _ai_disagrees(c)][:3]
     return [f"{c['name']} ({c['score']}/5): {c['evidence'][0]['note']} at {c['evidence'][0]['t']}" for c in best]
 
 
@@ -326,13 +360,15 @@ def _regrade(r: dict) -> dict:
     unjudged = [g["name"].lower() for g in r["gates"] if g.get("status") == "not_judged"]
     margin = min(abs(pct - cut) for cut, _ in GRADE_BANDS[:-1])
     confidence = "low" if margin < 0.025 else "high" if margin >= 0.06 and judged and not unjudged else "medium"
+    if meta.get("language_warning"):
+        confidence = "low"  # the grade stands, but the wording scores behind it are less sure
     failed = [g["name"].lower() for g in r["gates"] if not g["passed"]]
     warned = [g["name"].lower() for g in r["gates"] if g.get("status") == "warning"]
-    reliable = children["reliability"] == "estimate"
+    how = {"estimate": "estimate", PLATFORM: PLATFORM}.get(children["reliability"], "low-reliability estimate")
     r["grade"], r["confidence"] = grade, confidence
     r["summary"] = (f"{grade}: {pct:.0%} of the counted points; tutor delivery {tutor['score']}/{tutor['max']}, "
                     f"children's experience {children['score']}/{children['max']} "
-                    f"({'estimate' if reliable else 'low-reliability estimate'})"
+                    f"({how})"
                     + (f"; grade limited to {cap} because of: {', '.join(failed)}" if grade != raw else "")
                     + (f"; compliance issue: {', '.join(failed)}" if failed and grade == raw else "")
                     + (f"; warning, not counted: {', '.join(warned)}" if warned else "")
@@ -395,6 +431,7 @@ def apply_judgements(result: dict, judgements: dict, affects_grade: bool | None 
     by_name = {c["name"]: c for c in r["tutor"]["criteria"]}
     for key, (ai_score, ev) in valid.items():
         by_name[SOFT[key]].update(ai_score=ai_score, ai_evidence=ev, source="ai")
+    r["strengths"] = _strengths(r["tutor"]["criteria"] + r["children"]["criteria"])
     meta = r["meta"]
     meta["ai_scored"] = list(valid)
     if valid:
@@ -408,6 +445,25 @@ def apply_judgements(result: dict, judgements: dict, affects_grade: bool | None 
     return r
 
 
+# ---------------------------------------------------------------- language
+
+def language_name(code: str | None) -> str:
+    return LANGUAGE_NAMES.get(code or "", "a language other than English")
+
+
+def _language_warning(fmeta: dict) -> str | None:
+    """A notice when the class is not mainly in English; None for an English class."""
+    lang, share = fmeta.get("language"), fmeta.get("language_share")
+    if not lang:
+        return None
+    if lang != "en":
+        return LANGUAGE_WARNING.format(language=language_name(lang))
+    if share is not None and 0 < share < ENGLISH_MIN_SHARE:
+        others = {k: v for k, v in (fmeta.get("language_votes") or {}).items() if k != "en"}
+        return LANGUAGE_WARNING.format(language=language_name(max(others, key=others.get) if others else None))
+    return None
+
+
 # ---------------------------------------------------------------- entry point
 
 def score(features: dict) -> dict:
@@ -418,6 +474,8 @@ def score(features: dict) -> dict:
     tutor = {"score": sum(c["score"] for c in tutor_crits), "max": 5 * len(tutor_crits), "criteria": tutor_crits}
 
     counted = tutor_crits + children["criteria"]
+    fmeta = features.get("meta", {})
+    warning = _language_warning(fmeta)
     return _regrade({
         "grade": "", "confidence": "", "summary": "",
         "gates": gates, "tutor": tutor, "children": children,
@@ -425,5 +483,8 @@ def score(features: dict) -> dict:
         "coaching_points": _coaching(counted, gates),
         "reviewer_note": "",
         "meta": {"duration_s": features.get("meta", {}).get("duration_s", 0), "layers_used": ["local", "rubric"],
-                 "excerpts_sent": 0, "gate_cap": cap, "language": features.get("meta", {}).get("language")},
+                 "excerpts_sent": 0, "gate_cap": cap, "language": fmeta.get("language"),
+                 "transcript_source": fmeta.get("transcript_source", "speech-to-text"),
+                 "language_name": language_name(fmeta.get("language")) if fmeta.get("language") else None,
+                 **({"language_warning": warning} if warning else {})},
     })

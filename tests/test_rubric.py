@@ -12,7 +12,7 @@ def _features(backdrop: float = 0.5, frames: int = 100) -> dict:
         "transcript": {"first_speech": "00:00:05", "opening_s": 120, "questions_per_min": 1.6, "name_calls_capitalised": 40, "praise_per_10min": 11,
                        "words_per_min": 95,
                        "evidence": {"greeting": [hit(5, "hello")], "rapport": [hit(20, "how are you"), hit(40, "how was")],
-                                    "wrapup": [hit(2950, "bye")], "homework": [hit(2900, "homework")]}},
+                                    "goodbye": [hit(2950, "bye")], "recap": [hit(2940, "next class")], "homework": [hit(2900, "homework")]}},
         "children": {"evidence": {"first_t": "00:00:30", "longest_turn_t": "00:10:00", "longest_turn_s": 9,
                                   "quiet_s": 200, "quiet_from": "00:30:00", "quiet_to": "00:33:20"},
                      "talk_share": 0.2, "distinct_speakers": 1, "child_turns": 150, "reliability": "estimate"},

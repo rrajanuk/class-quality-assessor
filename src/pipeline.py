@@ -1,6 +1,6 @@
 """End to end: ingest -> local stages (session A) -> optional AI review -> result.
 
-    python -m src.pipeline <video> [--llm]
+    python -m src.pipeline <video> [transcript.vtt] [--llm]
 
 Local stages come from session A: features.compute_features(video_path, work_dir,
 progress) then rubric.score(features). The optional AI layer runs last.
@@ -30,19 +30,24 @@ def _noop(step: str, state: str, detail: str = "") -> None:
 
 # ---------------------------------------------------------------- local stages (session A)
 
-def _segments(video: Path, work_dir: Path) -> list[dict]:
-    """Transcript segments for excerpt selection; A's transcribe returns the cached copy."""
+def _segments(video: Path, work_dir: Path, vtt: Path | None = None) -> list[dict]:
+    """Transcript segments for excerpt selection: the platform transcript with speaker labels
+    already replaced by Tutor / Child n, or the cached speech-to-text."""
+    if vtt:
+        from src.vtt import anonymise, parse_vtt
+        return anonymise(parse_vtt(vtt))
     from src.transcribe import transcribe
     return transcribe(video, work_dir=work_dir)["segments"]
 
 
-def _run_local(video: Path, work_dir: Path, progress: Progress) -> tuple[dict, list[dict]]:
+def _run_local(video: Path, work_dir: Path, progress: Progress, vtt: Path | None = None) -> tuple[dict, list[dict]]:
     from src import features, rubric
-    feats = features.compute_features(str(video), str(work_dir), progress)
+    feats = (features.compute_features(str(video), str(work_dir), progress, vtt_path=str(vtt)) if vtt
+             else features.compute_features(str(video), str(work_dir), progress))
     result = rubric.score(feats)
     progress("score", "done", "")
     try:
-        segs = _segments(video, work_dir)
+        segs = _segments(video, work_dir, vtt)
     except Exception:
         segs = []
     return result, segs
@@ -121,12 +126,12 @@ def _ai_layer(result: dict, segs: list[dict], user_key: str, progress: Progress)
 # ---------------------------------------------------------------- entry points
 
 def run(video: str | Path, *, use_llm: bool = False, api_key: str = "", progress: Progress = _noop,
-        work_dir: str | Path = WORK_DIR) -> dict:
+        work_dir: str | Path = WORK_DIR, vtt: str | Path | None = None) -> dict:
     """Assess one recording. Always returns the output-contract dict, or {"error": msg}."""
     video, work_dir = Path(video), Path(work_dir)
     progress("audio", "running", "")
     try:
-        result, segs = _run_local(video, work_dir, progress)
+        result, segs = _run_local(video, work_dir, progress, Path(vtt) if vtt else None)
     except Exception as e:
         return {"error": f"The recording could not be analysed ({type(e).__name__}). Try another file or format."}
     result["meta"]["grade_basis"] = "rules only"
@@ -140,7 +145,8 @@ def run(video: str | Path, *, use_llm: bool = False, api_key: str = "", progress
 def assess(ingested, *, use_llm: bool = False, api_key: str = "", progress: Progress = _noop) -> dict:
     """run() on an ingested upload or link, then delete what ingest created."""
     try:
-        return run(ingested.path, use_llm=use_llm, api_key=api_key, progress=progress)
+        return run(ingested.path, use_llm=use_llm, api_key=api_key, progress=progress,
+                   vtt=getattr(ingested, "transcript", None))
     finally:
         ingested.cleanup()
 
@@ -149,6 +155,6 @@ if __name__ == "__main__":
     from src.env import load_env
     load_env()
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    out = run(args[0], use_llm="--llm" in sys.argv,
+    out = run(args[0], use_llm="--llm" in sys.argv, vtt=args[1] if len(args) > 1 else None,
               progress=lambda s, st, d: print(f"[{s}] {st} {d}".rstrip(), file=sys.stderr))
     print(json.dumps(out, indent=1))

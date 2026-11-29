@@ -3,6 +3,7 @@
 Run from the repo root:
     python -m scripts.evaluate            rules only
     python -m scripts.evaluate --llm      rules only, then rules + AI judgements
+    python -m scripts.evaluate --vtt      rules only, then rules only with each sample's platform transcript
 
 --llm sends redacted excerpts through src.explain.review (one small paid call per
 sample; needs LLM_API_KEY) and caches the returned judgements in work/, so a rerun
@@ -70,10 +71,22 @@ def _judgements(rec, result: dict, key: str, fresh: bool) -> dict | None:
 
 def main() -> None:
     done_only, llm, fresh = (f in sys.argv for f in ("--done-only", "--llm", "--fresh"))
+    with_vtt = "--vtt" in sys.argv
     recs = [r for r in find_recordings()
             if not done_only or transcript_path(r.path, DEFAULT_MODEL, None).exists()]
     rules = [(rec, score(compute_features(str(rec.path), str(WORK_DIR)))) for rec in recs]
     _table("RULES ONLY", rules)
+    if with_vtt:
+        pairs = [(rec, score(compute_features(str(rec.path), str(WORK_DIR), vtt_path=str(rec.transcript))))
+                 for rec in recs if rec.transcript]
+        _table("RULES ONLY, WITH THE PLATFORM TRANSCRIPT (.vtt) in place of speech-to-text", pairs)
+        before = {rec.rid: r for rec, r in rules}
+        changed = [f"{rec.rid} {before[rec.rid]['grade']} -> {r['grade']}" for rec, r in pairs
+                   if r["grade"] != before[rec.rid]["grade"]]
+        print("grades that change with the platform transcript: " + (", ".join(changed) or "none"))
+        print("children who spoke (speech-to-text estimate -> platform labels): " + ", ".join(
+            f"{rec.rid} {before[rec.rid]['children']['distinct_speakers']}->{r['children']['distinct_speakers']}"
+            for rec, r in pairs))
     if not llm:
         return
     from src.env import load_env

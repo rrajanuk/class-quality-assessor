@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 import cv2
@@ -280,15 +281,119 @@ RX = {
               r"|clap|amazing|great|proud of you)\b",
     "homework": r"\b(home ?work|assignment|worksheet|practice (it|this|these|at home|puzzles)|i('ll| will) (send|share|post|give)"
                 r"|sen[dt] (it |you |that )?(in|to|on) (the )?(group|whatsapp)|in the group)\b",
-    "wrapup": r"\b(bye|good ?night|see you|next class|next session|take care|thank you (all|everyone|so much|children|kids)"
-              r"|that's (all|it) for today|any (doubts?|questions?)|what (did|have) (we|you) learn|today we (learn|saw|studied|discussed))",
+    "goodbye": r"\b(bye|good ?night|see you|take care|thank you (all|everyone|so much|children|kids))",
+    "recap": r"\b(next class|next session|that's (all|it) for today|any (doubts?|questions?)"
+             r"|what (did|have) (we|you) learn|today we (learn|saw|studied|discussed))",
     "new_joiner": r"\b(new (student|joiner|joinee|friend|member|kid|child|admission)|joined (new|today)|first (class|day|session)"
                   r"|introduce (yourself|yourselves|your ?self)|self[- ]intro)",
     "encourage_try": r"\b(try|think|take your time|no problem|don't worry|it's okay|you can do)\b",
     "activity": r"\b(puzzles?|quiz|game|activity|video|let's play|your turn|who (can|will) (solve|tell|find)|story)\b",
 }
-RX = {k: re.compile(v, re.I) for k, v in RX.items()}
+RX["wrapup"] = RX["goodbye"] + "|" + RX["recap"]  # any closing wording
+
+# ---- Malayalam and Hindi phrase tables -------------------------------------------------
+# One table per language: category -> (native-script phrases, romanised spellings).
+# Categories are the keys of RX above, plus "question" for question words.
+# A native-script phrase matches at the start of a word; a trailing * lets the word carry
+# on (Malayalam joins endings to the stem). Romanised spellings match whole words only.
+# To add a phrase, add it to the right row. Keep to phrases you are sure of.
+
+PHRASES_ML = {
+    "greeting": (["നമസ്കാരം*", "നമസ്തേ", "സ്വാഗതം*", "ഹലോ", "ഗുഡ് മോർണിംഗ്", "ഗുഡ് മോർണിങ്", "ഗുഡ് ഈവനിംഗ്", "ഗുഡ് ഈവനിങ്"],
+                 ["namaskaram", "namaskaaram", "swagatham"]),
+    "rapport": (["സുഖമാണോ", "സുഖമല്ലേ", "സുഖം തന്നെ*", "എന്തൊക്കെയുണ്ട്", "വിശേഷം*", "വിശേഷങ്ങൾ*", "ഭക്ഷണം കഴിച്ചോ", "ചോറ് ഉണ്ടോ",
+                 "പേര് എന്താ*", "പേരെന്താ*"],
+                ["sukhamano", "sukhamaano", "sugamano", "sukhamalle", "enthokke undu", "enthokkeyundu", "vishesham",
+                 "bhakshanam kazhicho"]),
+    "teach_start": (["കഴിഞ്ഞ ക്ലാസ*", "ഇന്ന് നമ്മൾ", "ഇന്ന് നമുക്ക്", "തുടങ്ങാം"],
+                    ["kazhinja class", "innu nammal", "thudangam"]),
+    "praise": (["നന്നായി*", "കൊള്ളാം", "മിടുക്കൻ", "മിടുക്കി", "അടിപൊളി*", "ശരിയാണ്", "വളരെ നല്ല*", "സൂപ്പർ", "വെരി ഗുഡ്", "ഗുഡ് ജോബ്",
+                "കറക്റ്റ്*"],
+               ["nannayi", "nannayittundu", "kollam", "midukkan", "midukki", "adipoli", "sheriyanu", "shariyanu"]),
+    "homework": (["ഗൃഹപാഠ*", "ഹോംവർക്ക്*", "ഹോം വർക്ക്*"], ["grihapadam", "gruhapadam"]),
+    "goodbye": (["പിന്നെ കാണാം", "നാളെ കാണാം", "വീണ്ടും കാണാം", "ബൈ", "ടാറ്റാ", "ഗുഡ് നൈറ്റ്", "ശുഭരാത്രി"],
+                ["pinne kaanam", "pinne kanam", "nale kaanam", "nale kanam", "veendum kaanam", "veendum kanam"]),
+    "recap": (["അടുത്ത ക്ലാസ*", "ഇന്ന് നമ്മൾ പഠിച്ച*", "എന്താണ് പഠിച്ചത്", "സംശയ*"],
+              ["adutha class", "samshayam", "samsayam"]),
+    "new_joiner": (["പുതിയ കുട്ടി*", "പുതിയ ആൾ*", "പുതിയ ഫ്രണ്ട്*", "പരിചയപ്പെടുത്ത*", "പരിചയപ്പെടാം"],
+                   ["puthiya kutti", "parichayappedam"]),
+    "encourage_try": (["ശ്രമിക്ക*", "ആലോചിക്ക*", "സാരമില്ല", "കുഴപ്പമില്ല", "പേടിക്കേണ്ട", "പേടിക്കണ്ട"],
+                      ["saramilla", "saaramilla", "kuzhappamilla", "shramikku"]),
+    "activity": (["കളിക്ക*", "കളി", "പസിൽ*", "ക്വിസ്*", "വീഡിയോ*", "ഗെയിം*", "കഥ*"], ["kalikkam", "katha"]),
+    "question": (["ആണോ", "അല്ലേ", "എന്താണ്", "എന്താ", "എന്ത്", "എങ്ങനെ*", "എവിടെ*", "ആരാണ്", "ആര്", "എപ്പോൾ", "എപ്പോഴാ*", "എത്ര*",
+                  "ഏത്", "ഏതാണ്", "എന്തുകൊണ്ട്*", "എന്തിനാ*"],
+                 ["aano", "enthanu", "enthaanu", "entha", "engane", "evide", "aaranu", "eppol", "ethra"]),
+}
+
+PHRASES_HI = {
+    "greeting": (["नमस्ते", "नमस्कार", "स्वागत", "हेलो", "हैलो", "सुप्रभात", "गुड मॉर्निंग", "गुड इवनिंग"],
+                 ["namaste", "namaskar", "swagat"]),
+    "rapport": (["कैसे हो", "कैसे हैं", "कैसी हो", "कैसी हैं", "क्या हाल", "कैसा रहा", "खाना खाया", "खाना खा लिया", "आपका नाम", "तुम्हारा नाम"],
+                ["kaise ho", "kaise hain", "kaise hai", "kaisi ho", "kya haal", "kaisa raha", "khana khaya"]),
+    "teach_start": (["पिछली क्लास", "पिछली कक्षा", "आज हम", "शुरू करते", "शुरू करें"],
+                    ["pichli class", "pichhli class", "aaj hum", "aaj ham", "shuru karte", "shuru karein"]),
+    "praise": (["बहुत अच्छा", "बहुत अच्छे", "बहुत अच्छी", "बहुत बढ़िया", "बढ़िया", "शाबाश", "बिल्कुल सही", "सही जवाब", "सही है", "वेरी गुड",
+                "गुड जॉब"],
+               ["bahut accha", "bahut acha", "bahut achha", "bahut acche", "bahut badhiya", "shabash", "shabaash",
+                "bilkul sahi", "sahi jawab", "sahi hai"]),
+    "homework": (["गृहकार्य", "होमवर्क", "होम वर्क"], ["grihkarya", "grihakarya", "grihkary"]),
+    "goodbye": (["फिर मिलेंगे", "फिर मिलते हैं", "कल मिलेंगे", "कल मिलते हैं", "अलविदा", "बाय", "टाटा", "शुभ रात्रि", "गुड नाइट"],
+                ["phir milenge", "fir milenge", "phir milte hain", "fir milte hain", "kal milenge", "kal milte hain",
+                 "alvida", "shubh ratri"]),
+    "recap": (["अगली क्लास", "अगली कक्षा", "आज हमने", "क्या सीखा", "कोई सवाल", "कोई डाउट"],
+              ["agli class", "aaj humne", "aaj hamne", "kya seekha", "kya sikha", "koi sawal", "koi doubt"]),
+    "new_joiner": (["नया बच्चा", "नई बच्ची", "नया स्टूडेंट", "नई स्टूडेंट", "नया दोस्त", "नए दोस्त", "परिचय"],
+                   ["naya baccha", "naya bachcha", "nayi bacchi", "naya student", "naya dost", "naye dost", "parichay"]),
+    "encourage_try": (["कोशिश", "सोचो", "सोचिए", "कोई बात नहीं", "चिंता मत", "डरो मत"],
+                      ["koshish", "socho", "sochiye", "koi baat nahi", "koi baat nahin", "chinta mat"]),
+    "activity": (["खेल*", "पहेली*", "कहानी*", "वीडियो", "क्विज़", "क्विज", "गेम", "पज़ल", "पजल"], ["khel", "paheli", "kahani"]),
+    "question": (["क्या", "क्यों", "क्यूँ", "क्यूं", "कैसे", "कैसा", "कैसी", "कौन", "कौनसा", "कहाँ", "कहां", "कब", "कितना", "कितने", "कितनी",
+                  "किसने", "किसका"],
+                 ["kya", "kyun", "kyon", "kyu", "kaise", "kaun", "kahan", "kitna", "kitne"]),
+}
+
+# (table, Unicode block of the script) per language.
+PHRASE_TABLES = {"Malayalam": (PHRASES_ML, "\u0D00-\u0D7F"), "Hindi": (PHRASES_HI, "\u0900-\u097F")}
+_NATIVE_WORD = re.compile("[\u0D00-\u0D7F]+|[\u0900-\u097F]+")
+# Older Malayalam text writes the chillu letters as consonant + virama + joiner.
+_CHILLU = {"ന്\u200d": "ൻ", "ര്\u200d": "ർ", "ല്\u200d": "ൽ", "ള്\u200d": "ൾ", "ണ്\u200d": "ൺ"}
+
+
+def normalise(text: str) -> str:
+    """One spelling per letter, so the tables match however the text was encoded."""
+    for old, new in _CHILLU.items():
+        text = text.replace(old, new)
+    return unicodedata.normalize("NFC", text.replace("\u200c", "").replace("\u200d", ""))
+
+
+def _native_rx(phrase: str, block: str) -> str:
+    """Word edges written out as "no letter of this script next to it": \\b does not work
+    inside these scripts, because vowel signs are not word characters."""
+    body = r"\s+".join(re.escape(w) for w in normalise(phrase.rstrip("*")).split())
+    return f"(?<![{block}]){body}" + ("" if phrase.endswith("*") else f"(?![{block}])")
+
+
+def _language_rx(key: str) -> list[str]:
+    parts = []
+    for table, block in PHRASE_TABLES.values():
+        native, roman = table.get(key, ([], []))
+        parts += [_native_rx(p, block) for p in native]
+        if roman:
+            parts.append(r"\b(?:" + "|".join(r"\s+".join(map(re.escape, p.split())) for p in roman) + r")\b")
+    return parts
+
+
+RX = {k: re.compile("|".join([v] + _language_rx(k)), re.I) for k, v in RX.items()}
+# Malayalam also asks by ending a word in -ആണോ or -അല്ലേ (സുഖമാണോ, ശരിയല്ലേ).
+_ML_QUESTION_ENDING = "[ഀ-ൿ](?:ാണോ|ല്ലേ)(?![ഀ-ൿ])"
+_QUESTION_WORD = re.compile("|".join(_language_rx("question") + [_ML_QUESTION_ENDING]), re.I)
 _WORD = re.compile(r"[A-Za-z][A-Za-z']+")
+
+
+def count_words(text: str) -> int:
+    """English words as before, plus each run of Malayalam or Devanagari letters as one word."""
+    return len(_WORD.findall(text)) + len(_NATIVE_WORD.findall(text))
+
 
 # Capitalised words that are ordinary class vocabulary, not a child's name.
 KEEP = set("""
@@ -315,11 +420,12 @@ _WH = re.compile(r"^(what|where|when|why|who|which|how|can|could|do|does|did|is|
 
 
 def _hits(segs: list[dict], key: str, t0: float = 0.0, t1: float = 1e9) -> list[dict]:
-    return [s for s in segs if t0 <= s["start"] < t1 and RX[key].search(s["text"])]
+    return [s for s in segs if t0 <= s["start"] < t1 and RX[key].search(normalise(s["text"]))]
 
 
 def _is_question(text: str) -> bool:
-    return "?" in text
+    """A question mark, or a Malayalam or Hindi question word (speech-to-text often drops the mark)."""
+    return "?" in text or bool(_QUESTION_WORD.search(normalise(text)))
 
 
 def _capitalised_names(segs: list[dict], min_count: int = 3) -> dict[str, int]:
@@ -357,7 +463,7 @@ def transcript_features(segs: list[dict], duration: float) -> dict:
     first, last = segs[0]["start"], segs[-1]["end"]
     minutes = max(1e-6, (last - first) / 60)
 
-    teach = next((s for s in tsegs if RX["teach_start"].search(s["text"])), None)
+    teach = next((s for s in tsegs if RX["teach_start"].search(normalise(s["text"]))), None)
     teach_t = teach["start"] if teach else first
     open_end = min(teach_t, first + 600)
     last5 = last - 300
@@ -366,7 +472,7 @@ def transcript_features(segs: list[dict], duration: float) -> dict:
     praise = _hits(tsegs, "praise")
     hw_last5, wrap_last5 = _hits(tsegs, "homework", last5), _hits(tsegs, "wrapup", last5)
     hw_any = _hits(tsegs, "homework")
-    words = lambda ss: sum(len(_WORD.findall(s["text"])) for s in ss)  # noqa: E731
+    words = lambda ss: sum(count_words(s["text"]) for s in ss)  # noqa: E731
 
     out = {
         "segments": len(segs),
@@ -465,7 +571,7 @@ def _evidence(segs: list[dict]) -> dict:
     for key, rx in RX.items():
         hits = []
         for s in segs:
-            m = rx.search(s["text"])
+            m = rx.search(normalise(s["text"]))
             if m:
                 hits.append({"t": hms(s["start"]), "s": round(s["start"]), "phrase": m.group(0).lower()})
         out[key] = hits
@@ -512,8 +618,32 @@ def _child_evidence(spans: list) -> dict:
     return out
 
 
-def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
-    """Recording -> measurements. progress(step, state, detail) with steps audio/transcript/video."""
+def _platform_stt(vtt_path: str, wav: Path) -> dict:
+    """A platform transcript in place of speech-to-text, with speaker labels already replaced
+    by Tutor / Child n. Only the spoken language is still taken from the audio (a few short windows)."""
+    from src.vtt import parse_vtt, relabel
+    segs = relabel(parse_vtt(Path(vtt_path)))
+    try:
+        from src.transcribe import DEFAULT_MODEL, detect_language, load_model
+        cached = wav.parent / f"transcript_{DEFAULT_MODEL}_v2.json"
+        if cached.exists():  # only when the same file was transcribed before (evaluation runs)
+            old = json.loads(cached.read_text(encoding="utf-8"))
+            det = {"language": old["language"], "share": old["language_share"], "votes": old.get("language_votes") or {}}
+        else:
+            det = detect_language(load_model(DEFAULT_MODEL)[0], read_wav(wav))
+    except Exception:
+        det = {"language": None, "share": None, "votes": {}}
+    return {"segments": segs, "language": det["language"], "language_share": det["share"],
+            "language_votes": det["votes"], "model": "platform transcript"}
+
+
+def compute_features(video_path: str, work_dir: str, progress=None, vtt_path: str | None = None) -> dict:
+    """Recording -> measurements. progress(step, state, detail) with steps audio/transcript/video.
+
+    With vtt_path (an optional platform transcript) speech-to-text is skipped: the word checks
+    use its text and the children's panel uses its speaker labels, replaced by Tutor / Child n.
+    Audio and video measurements are the same either way.
+    """
     from src.speakers import separate
 
     say = progress or (lambda *a, **k: None)
@@ -527,9 +657,10 @@ def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
     say("audio", "done", f"{hms(duration)} of audio")
 
     say("transcript", "running", "")
-    stt = transcribe(video, work_dir=work_dir)
+    stt = _platform_stt(vtt_path, wav) if vtt_path else transcribe(video, work_dir=work_dir)
     segs = [s for s in stt["segments"] if s["text"].strip()]
-    say("transcript", "done", f"{len(segs)} segments, language {stt['language']}")
+    say("transcript", "done", f"{len(segs)} lines from the platform transcript" if vtt_path
+        else f"{len(segs)} segments, language {stt['language']}")
 
     say("video", "running", "")
     extract_frames(video, out_dir=cdir)
@@ -537,13 +668,16 @@ def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
     say("video", "done", f"{len(vis['rows'])} frames checked")
 
     sp_path = cdir / "speakers.json"
-    if sp_path.exists():
+    if vtt_path:
+        from src.vtt import speaker_summary
+        sp = speaker_summary(segs)
+    elif sp_path.exists():
         sp = json.loads(sp_path.read_text())
     else:
         sp = separate(read_wav(wav), track)
         sp_path.write_text(json.dumps(sp))
     labelled = _label_segments(segs, sp["windows"])
-    reliable = sp["reliability"] == "estimate"
+    reliable = sp["reliability"] in ("estimate", "from platform transcript")
     tutor_spans = [tuple(x) for x in sp["tutor_spans"]] if reliable else None
     visual = summarise_visual(vis, tutor_spans)
     children = {k: sp[k] for k in ("talk_share", "distinct_speakers", "turn_distribution", "child_turns",
@@ -559,7 +693,9 @@ def compute_features(video_path: str, work_dir: str, progress=None) -> dict:
     transcript["evidence"] = _evidence(segs)
     return {
         "meta": {"duration_s": round(duration), "language": stt["language"],
-                 "language_share": stt["language_share"], "stt_model": stt["model"], "segments": len(segs)},
+                 "language_share": stt["language_share"],
+                 "language_votes": stt.get("language_votes") or {}, "stt_model": stt["model"], "segments": len(segs),
+                 "transcript_source": "platform" if vtt_path else "speech-to-text"},
         "visual": visual,
         "audio": summarise_audio(track, tutor_spans),
         "transcript": transcript,
