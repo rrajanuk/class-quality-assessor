@@ -10,6 +10,7 @@ kept coarse and explainable (see docs/findings.md).
 from __future__ import annotations
 
 import copy
+import os
 
 from src.common import hms
 
@@ -46,6 +47,9 @@ W_CHILD_TURNS_LOW = 0.25       # ...and a quarter when voices could not be told 
 NOT_COUNTED = "Shown for information; not counted towards the grade"
 
 # The four soft criteria an AI review may re-judge: judgement key -> criterion name.
+RULES_ONLY_TAIL = "; introduction, tone and conclusion estimated by rules, with no AI review."
+SECOND_OPINION_TAIL = "; graded by rules, with an AI second opinion that does not change the grade."
+
 SOFT = {"intro_rapport": "Introduction and rapport", "new_joiner_welcome": "New joiners introduced",
         "energy_warmth": "Tone and energy", "conclusion": "Conclusion"}
 
@@ -334,35 +338,74 @@ def _regrade(r: dict) -> dict:
                     + (f"; warning, not counted: {', '.join(warned)}" if warned else "")
                     + (f"; not enough video to judge: {', '.join(unjudged)}" if unjudged else "")
                     + ("; introduction, tone and conclusion judged by the AI review."
-                       if judged else "; introduction, tone and conclusion estimated by rules, with no AI review."))
+                       if judged else RULES_ONLY_TAIL))
     meta.update(score_share=pct, grade_before_gates=raw, soft_criteria_source="ai" if judged else "rules")
     return r
 
 
-def apply_judgements(result: dict, judgements: dict) -> dict:
-    """Regrade with an AI review's 0-5 scores for the four soft criteria (keys of SOFT).
+def ai_affects_grade() -> bool:
+    """AI_AFFECTS_GRADE in the environment; off unless set to 1/true/yes/on."""
+    return os.environ.get("AI_AFFECTS_GRADE", "").strip().lower() in ("1", "true", "yes", "on")
 
-    judgements: {key: {"score": 0-5, "evidence": [{"t": "HH:MM:SS", "note": ""}]}}. Each
-    valid entry replaces the rules' estimate for that criterion, makes it count and
-    marks it "source": "ai". "conclusion" is the conclusion only; homework stays a rule.
-    Unknown keys and unusable scores are ignored. Gates still cap the grade. Returns a
-    new dict; call it before folding the review's own summary into the result.
-    """
-    r = copy.deepcopy(result)
-    by_name = {c["name"]: c for c in r["tutor"]["criteria"]}
-    judged = []
-    for key, name in SOFT.items():
+
+def _valid_judgements(judgements: dict) -> dict:
+    """{key: (score 0-5, evidence)} for the usable entries; unknown keys and unusable scores are dropped."""
+    out = {}
+    for key in SOFT:
         j = (judgements or {}).get(key)
         if not isinstance(j, dict) or isinstance(j.get("score"), bool) or not isinstance(j.get("score"), (int, float)):
             continue
-        c = by_name[name]
         ev = [_ev(str(e["t"]), str(e["note"])) for e in j.get("evidence") or []
               if isinstance(e, dict) and e.get("t") and e.get("note")]
-        c.update(rules_score=c.get("rules_score", c["score"]), score=int(round(max(0, min(5, j["score"])))),
-                 weight=W_COUNTED, source="ai", evidence=ev[:4] or c["evidence"])
-        judged.append(key)
-    r["meta"]["judged_by_ai"] = judged
+        out[key] = (int(round(max(0, min(5, j["score"])))), ev[:4])
+    return out
+
+
+def _regrade_with_ai(result: dict, valid: dict) -> dict:
+    """The experiment: AI scores replace the rules' soft estimates, count, and the grade is recomputed."""
+    r = copy.deepcopy(result)
+    by_name = {c["name"]: c for c in r["tutor"]["criteria"]}
+    for key, (ai_score, ev) in valid.items():
+        c = by_name[SOFT[key]]
+        c.update(rules_score=c.get("rules_score", c["score"]), score=ai_score, ai_score=ai_score, ai_evidence=ev,
+                 weight=W_COUNTED, source="ai", evidence=ev or c["evidence"])
+    r["meta"]["judged_by_ai"] = list(valid)
     return _regrade(r)
+
+
+def apply_judgements(result: dict, judgements: dict, affects_grade: bool | None = None) -> dict:
+    """Attach an AI review's 0-5 scores for the four soft criteria (keys of SOFT).
+
+    judgements: {key: {"score": 0-5, "evidence": [{"t": "HH:MM:SS", "note": ""}]}}. Unknown
+    keys and unusable scores (for example "not applicable") are ignored. "conclusion" is the
+    conclusion only; homework stays a rule. Returns a new dict.
+
+    By default (AI_AFFECTS_GRADE unset) the AI is a second opinion: each judged criterion gets
+    ai_score, ai_evidence and "source": "ai", while score, grade and confidence stay the rules'.
+    meta.ai_view holds the grade the AI scores would have given and a note when it differs.
+    With affects_grade=True (or AI_AFFECTS_GRADE=true) the AI scores replace the rules'
+    estimates and the grade is recomputed; gates still cap it. Kept so the experiment can be rerun.
+    """
+    valid = _valid_judgements(judgements)
+    regraded = _regrade_with_ai(result, valid)
+    if ai_affects_grade() if affects_grade is None else affects_grade:
+        return regraded
+
+    r = copy.deepcopy(result)
+    by_name = {c["name"]: c for c in r["tutor"]["criteria"]}
+    for key, (ai_score, ev) in valid.items():
+        by_name[SOFT[key]].update(ai_score=ai_score, ai_evidence=ev, source="ai")
+    meta = r["meta"]
+    meta["ai_scored"] = list(valid)
+    if valid:
+        differs = regraded["grade"] != r["grade"]
+        meta["ai_view"] = {
+            "grade": regraded["grade"], "score_share": regraded["meta"]["score_share"], "differs": differs,
+            "note": (f"Second opinion: with the AI's scores, read from transcript excerpts only, the grade would be "
+                     f"{regraded['grade']}, not {r['grade']}. The grade shown is the rules' grade." if differs else ""),
+        }
+        r["summary"] = r["summary"].replace(RULES_ONLY_TAIL, SECOND_OPINION_TAIL)
+    return r
 
 
 # ---------------------------------------------------------------- entry point

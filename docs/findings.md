@@ -94,11 +94,29 @@ The misses:
   interaction, again a soft quality.
 - B435_2026-07-25 is correct but sits exactly on the Good boundary (0.60).
 
-## Accuracy: rules + AI judgements
+## Accuracy: rules + AI judgements (experiment)
 
-The AI review (`claude-haiku-5-5`) saw only short, name-redacted transcript excerpts and
+**Decision: the grade comes from the rules and gates only.** The AI's four soft scores are shown
+beside the rules' scores as a second opinion from the transcript, with a note when they would
+have given a different grade (`meta.ai_view`). They do not change the grade. The experiment
+can be rerun with `AI_AFFECTS_GRADE=true`.
+
+Why:
+- On the ten samples, rules only gave 8 of 10 exact and 9 of 10 within one grade; with the AI's
+  scores counted it was 5 of 10 and 8 of 10.
+- The AI's scores are low and nearly flat, so they do not separate good classes from weak ones:
+  tone is 2 of 5 for ten of the twelve recordings and "new joiners" is 1 of 5 for ten of twelve.
+- Tone is judged from a rough transcript without hearing a voice.
+
+**Caveat: this comparison favours the rules.** The rules, their weights and the grade bands were
+designed while looking at these ten samples and their labels; the AI scored blind. The rules'
+8 of 10 is therefore optimistic, and an unseen recording will likely do worse. The gates, which
+are measurements checked against the reviewers' notes, should carry over best; the soft
+criteria least.
+
+The experiment: the AI review (`claude-haiku-5-5`) saw only short, name-redacted transcript excerpts and
 measurements. It was never shown the grade, the label, or the rules' scores. Its 0-5 scores for
-the four soft criteria replace the rules' estimates and the grade is recomputed with the same
+the four soft criteria replaced the rules' estimates and the grade was recomputed with the same
 bands and gates. No threshold was changed after seeing these results.
 
 | Sample | Label | Rules only | Rules + AI | AI scores (intro, new joiners, tone, conclusion) |
@@ -123,7 +141,8 @@ What this shows:
 - **The AI judgements make the grade worse on these samples, not better.** Its scores are low
   and nearly flat: tone is 2 for ten of twelve recordings, including both Excellent ones, and
   "new joiners" is 1 almost everywhere, most likely because no new joiner appears in the
-  excerpts, which then counts against the class. Low scores for everyone push good classes
+  excerpts, which then counts against the class (since this run the AI is asked to mark such
+  a criterion "not applicable"; that change has not been re-evaluated here). Low scores for everyone push good classes
   down a grade or two with the bands as they are.
 - **B558 moved the right way**, from Good to Average (label Poor): the AI gave its conclusion
   1 of 5, matching the reviewer. It still scored the introduction 4 where the reviewer wanted a
@@ -133,7 +152,8 @@ What this shows:
 - The gated samples are unaffected: gates decide those grades in both modes.
 
 The bands were set for the rules' scores. They were deliberately not re-fitted to the AI's
-harsher scale, because ten samples cannot support that.
+harsher scale, because ten samples cannot support that. The AI layer still writes the coaching
+points and the reviewer note, which this table does not measure.
 
 ## Limitations
 

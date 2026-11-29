@@ -85,10 +85,11 @@ def main() -> None:
     both = []
     for rec, r in rules:
         j = _judgements(rec, r, key, fresh)
-        both.append((rec, apply_judgements(r, j) if j else r))
+        both.append((rec, apply_judgements(r, j, affects_grade=True) if j else r))
         if j:
             print(f"  {rec.rid}: " + ", ".join(f"{k} {j[k]['score']}" if k in j else f"{k} -" for k in SOFT))
-    _table("RULES + AI JUDGEMENTS (* = scored by the AI review)", both)
+    _table("RULES + AI JUDGEMENTS, the experiment (AI_AFFECTS_GRADE=true; * = scored by the AI review)", both)
+    print("The app's default grade is the RULES ONLY table; the AI scores are shown as a second opinion.")
     from src.explain import PARSE_LOG
     print(f"fresh AI reviews {TOKENS['calls']}, unusable replies (retried) {len(PARSE_LOG)}, "
           f"tokens in {TOKENS['input_tokens']}, out {TOKENS['output_tokens']} (a retried call counts its last attempt only)")

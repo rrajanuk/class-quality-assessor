@@ -54,7 +54,7 @@ The hosted demo uses a shared key for a fixed number of AI-assisted assessments 
 
 ## Accuracy on the ten labelled samples
 
-Output of `python -m scripts.evaluate --llm --fresh`. The AI review saw only name-redacted excerpts and measurements, never the grade. No threshold was changed after seeing the AI results. Details are in `docs/findings.md`.
+**The grade comes from the rules and gates only.** The AI's four soft scores are shown as a second opinion from the transcript, with a note when they would have given a different grade; they do not change the grade. That was decided from the comparison below (output of `python -m scripts.evaluate --llm --fresh`). The "Rules + AI" column is the experiment in which the AI's scores were counted; it can be rerun with `AI_AFFECTS_GRADE=true`. The AI review saw only name-redacted excerpts and measurements, never the grade. No threshold was changed after seeing the AI results. Details are in `docs/findings.md`.
 
 | Sample | Label | Rules only | Rules + AI | AI scores (intro, new joiners, tone, conclusion) |
 |---|---|---|---|---|
@@ -71,7 +71,11 @@ Output of `python -m scripts.evaluate --llm --fresh`. The AI review saw only nam
 | **Exact / within one grade** | | **8 of 10 / 9 of 10** | **5 of 10 / 8 of 10** | |
 
 Rules only misses two classes whose faults are soft qualities the wording does not show: B558 (weak introduction and conclusion, low energy) and B552 (wanted a more pleasant interaction, and exactly on a band edge).
-With AI judgements B558 improves by one grade, but the AI scores every class low on tone and new joiners, which pulls four good or excellent classes down; on these ten samples the rules-only grade is the more accurate one.
+With the AI's scores counted, B558 improves by one grade, but four good or excellent classes are pulled down.
+
+Why the AI does not set the grade: 8 of 10 exact with rules only against 5 of 10 with the AI's scores; the AI's scores are low and nearly flat (tone 2 of 5 for ten of the twelve recordings, new joiners 1 of 5 for ten of twelve); and tone is judged from a rough transcript without hearing a voice.
+
+Caveat: the comparison favours the rules. They were designed while looking at these ten samples and their labels, while the AI scored blind. The rules' 8 of 10 is therefore optimistic, and an unseen recording will likely do worse.
 
 ## Limitations
 

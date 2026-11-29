@@ -1,4 +1,4 @@
-"""apply_judgements: AI scores replace the rules' soft estimates, gates still cap."""
+"""apply_judgements: a second opinion by default; with affects_grade the AI scores regrade, gates still cap."""
 from src.rubric import SOFT, apply_judgements, score
 
 
@@ -31,7 +31,7 @@ def test_rules_only_says_so():
 
 def test_low_judgements_lower_the_grade_without_a_gate():
     before = score(_features())
-    after = apply_judgements(before, LOW)
+    after = apply_judgements(before, LOW, affects_grade=True)
     assert after["grade"] == "Poor" and all(g["passed"] for g in after["gates"])
     assert before["grade"] != "Poor"  # the input is not changed
     assert after["meta"]["judged_by_ai"] == list(SOFT)
@@ -43,10 +43,35 @@ def test_low_judgements_lower_the_grade_without_a_gate():
 
 def test_gates_still_cap_and_bad_input_is_ignored():
     high = {k: {"score": 5, "evidence": []} for k in SOFT}
-    assert apply_judgements(score(_features(backdrop=0.0)), high)["grade"] == "Poor"
+    assert apply_judgements(score(_features(backdrop=0.0)), high, affects_grade=True)["grade"] == "Poor"
     r = score(_features())
-    odd = apply_judgements(r, {"intro_rapport": {"score": "five"}, "other": {"score": 0}, "conclusion": None})
+    odd_in = {"intro_rapport": {"score": "five"}, "other": {"score": 0}, "conclusion": None}
+    odd = apply_judgements(r, odd_in, affects_grade=True)
     assert odd["grade"] == r["grade"] and odd["meta"]["judged_by_ai"] == []
+    assert "ai_view" not in apply_judgements(r, odd_in)["meta"]
+
+
+def test_by_default_the_ai_is_a_second_opinion_that_does_not_change_the_grade(monkeypatch):
+    monkeypatch.delenv("AI_AFFECTS_GRADE", raising=False)
+    before = score(_features())
+    after = apply_judgements(before, LOW)
+    assert (after["grade"], after["confidence"]) == (before["grade"], before["confidence"])
+    assert after["meta"]["score_share"] == before["meta"]["score_share"]
+    assert after["meta"]["soft_criteria_source"] == "rules"
+    for b, a in zip(before["tutor"]["criteria"], after["tutor"]["criteria"]):
+        assert (a["score"], a["weight"], a["evidence"]) == (b["score"], b["weight"], b["evidence"])
+    crit = {c["name"]: c for c in after["tutor"]["criteria"]}
+    tone = crit["Tone and energy"]
+    assert tone["source"] == "ai" and tone["ai_score"] == 1 and tone["ai_evidence"] == [{"t": "00:01:00", "note": "example"}]
+    assert "ai_score" not in crit["Homework given"]
+    view = after["meta"]["ai_view"]
+    assert view["grade"] == "Poor" and view["differs"] and "Poor" in view["note"]
+    assert "second opinion" in after["summary"]
+
+
+def test_env_switch_restores_the_regrading(monkeypatch):
+    monkeypatch.setenv("AI_AFFECTS_GRADE", "true")
+    assert apply_judgements(score(_features()), LOW)["grade"] == "Poor"
 
 
 def test_camera_gap_is_a_warning_that_does_not_cap():
