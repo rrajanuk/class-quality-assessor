@@ -103,6 +103,7 @@ Guidance:
 - The background appears in almost every sample, so it is a gate, not a score.
 - Speaker separation is approximate: present B2 numbers as estimates, and lower B2's weight on a recording where separation looks unreliable.
 - Accuracy target on the ten samples: most exact, every miss within one grade, never Excellent called Poor or the reverse. Do not overfit thresholds to make all ten match; keep them simple and explainable.
+  Current state: 9 of 10 exact; the one miss (B558, labelled Poor, graded Good) is two grades off, so the "within one grade" target is not met.
 
 ## Architecture
 
@@ -129,7 +130,7 @@ The pipeline returns the same JSON shape with or without the LLM layer and recor
 ## Demo quota and keys
 
 - The hosted app uses our key by default so testers need no setup.
-- **5 AI-assisted assessments in total** across the app (global counter, no logins). Do not advertise the limit up front.
+- **10 AI-assisted assessments in total** across the app (global counter, no logins). Do not advertise the limit up front.
 - When used up: "The free trial limit for this demo has been reached. Add your own API key to continue." Optional key field in the UI; a user key is used for that session only, never stored or logged.
 - With no key or quota, the app still returns the rules-based grade and evidence. Never a dead end.
 - Remind the user to set a hard spend limit on the provider dashboard before deploying.
@@ -142,7 +143,7 @@ The pipeline returns the same JSON shape with or without the LLM layer and recor
   "confidence": "medium",
   "summary": "",
   "gates": [{"name": "", "passed": true, "evidence": ""}],
-  "tutor": {"score": 0, "max": 30, "criteria": [{"name": "", "score": 0, "max": 5, "evidence": [{"t": "00:03:12", "note": ""}]}]},
+  "tutor": {"score": 0, "max": 35, "criteria": [{"name": "", "score": 0, "max": 5, "evidence": [{"t": "00:03:12", "note": ""}]}]},
   "children": {
     "score": 0, "max": 20, "reliability": "estimate",
     "talk_share": 0.0, "distinct_speakers": 0,
@@ -163,7 +164,7 @@ Observations must be specific: timestamp, what happened, why it counts. No gener
 Single Streamlit page, top to bottom:
 1. Title, one-line description, "Use your own API key" link (opens the key field).
 2. Input card: file upload, or paste a link, one "Assess class" button, and step-by-step progress (audio extracted, transcribed, video checked, scored, AI review).
-3. Result header: large grade badge, one-sentence summary, duration, confidence, which layers ran, and the three sub-scores (tutor /30, children /20, gates passed of 4).
+3. Result header: large grade badge, one-sentence summary, duration, confidence, which layers ran, and the three sub-scores (tutor /35, children /20, gates passed of 4).
 4. Compliance strip: four gate cards, pass or fail, each with its measurement (for example "Off from 31:40 to 34:05").
 5. Two panels side by side: Tutor delivery (each criterion with score, timestamp and note) and Children's experience (labelled as an estimate; talk share, children who spoke, share of turns to the top two; a "who got to talk" bar chart; a line on how responses changed over time).
 6. "Three things to coach next": cards with timestamp, what happened, try instead.
