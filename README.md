@@ -112,7 +112,7 @@ Results on the ten samples (`python -m scripts.evaluate --vtt`), with no thresho
 
 ## Limitations
 
-- **Ten samples.** The rules, weights and grade bands were designed while looking at the ten samples and their labels, so 9 of 10 is optimistic. Thresholds are round numbers set by hand; three samples sit on or within 0.01 of a band edge.
+- **Ten samples.** The rules, weights and grade bands were designed while looking at the ten samples and their labels, so 9 of 10 is optimistic. Thresholds are round numbers set by hand; three samples sit on or within 0.01 of a band edge, and five of the ten are within 0.025 of one, which the app reports as low confidence.
 - **Soft qualities.** The one miss (B558) is a class whose faults (weak rapport, low energy) do not show in the wording. The AI reads only a rough transcript and cannot hear tone, so it does not fix this.
 - **The camera check cannot tell "camera off" from "a child is speaking".** The recording shows the active speaker, so a long stretch without the tutor may be a child holding the view. It is a warning with a timestamp, not a cap.
 - **Children's numbers are estimates.** Voices are separated from audio alone. The number of children who spoke is under-counted (usually 1-3 found where 4-10 spoke).
